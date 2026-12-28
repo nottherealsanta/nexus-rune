@@ -292,8 +292,8 @@ pub struct Scm {
     pub output_open: bool,
     pub output: Option<Result<Vec<OutputEntry>, String>>,
     pub running: bool,
-    /// What the location line asked for (`switch`, `sync`, `push`), done when the status now loading arrives.
-    pub line_press: Option<&'static str>,
+    /// The location line asked for the branch picker: open it when the status now loading arrives.
+    pub line_switch: bool,
     pub error: Option<String>,
     pub log_seq: u64,
     pub stash_seq: u64,
@@ -307,7 +307,7 @@ impl Default for Scm {
             status: None, branches: Vec::new(), push_upstream: None, error_raw_open: false, open: HashSet::new(),
             hover: None, focus: None, draft: TextEdit::new(""), drafts: HashMap::new(), last_message: None,
             amend_warning: false, prefs, commit_menu: false, stash_menu: false, stash: None, output_open: false,
-            output: None, running: false, line_press: None, error: None, log_seq: 0, stash_seq: 0, output_seq: 0 }
+            output: None, running: false, line_switch: false, error: None, log_seq: 0, stash_seq: 0, output_seq: 0 }
     }
 }
 
@@ -332,7 +332,7 @@ impl Scm {
         self.error = None;
         self.status = None;
         self.stash = None;
-        self.line_press = None;
+        self.line_switch = false;
     }
     pub fn set_signoff(&mut self, on: bool) { self.prefs.signoff = on; save_prefs(&self.prefs); }
     pub fn set_list(&mut self, list: bool) { self.prefs.list = list; save_prefs(&self.prefs); }
@@ -600,17 +600,13 @@ pub fn load(s: &mut State) {
             s.scm.branches = parse_branches(v);
             s.scm.push_upstream = v["push_upstream"]["remote"].as_str().zip(v["push_upstream"]["branch"].as_str()).map(|(r, b)| (r.to_owned(), b.to_owned()));
         }
-        let press = s.scm.line_press.take().filter(|_| r.is_ok());
+        let switch = std::mem::take(&mut s.scm.line_switch) && r.is_ok();
         s.scm.status = Some(r.map(|v| parse_status(&v)));
         // Only while the line still names this checkout.
-        match press.filter(|_| crate::ui::line_checkout(s, s.model.selected()).is_some_and(|l| l.shown)) {
-            Some("switch") => {
-                s.git_ui.picker = true;
-                s.git_ui.remote_open = false;
-                s.git_ui.from_open = false;
-            }
-            Some(action) => confirm_action(s, action, None),
-            None => {}
+        if switch && crate::ui::line_checkout(s, s.model.selected()).is_some_and(|l| l.shown) {
+            s.git_ui.picker = true;
+            s.git_ui.remote_open = false;
+            s.git_ui.from_open = false;
         }
     });
     let q_log = if query.is_empty() { "?limit=1".to_owned() } else { format!("{query}&limit=1") };
@@ -785,60 +781,33 @@ fn error_view(s: &State, e: &str, t: &Tokens) -> El {
     box_
 }
 
-pub struct BranchFit<'a> {
-    /// The line's own status when Source Control shows another checkout.
-    pub other: Option<&'a crate::line_git::LineStatus>,
-    /// The branch as drawn, `None` to leave it out.
-    pub branch: Option<String>,
-    pub upstream_label: bool,
-    pub sync: bool,
-}
-
-fn branch_button(s: &State, t: &Tokens, shown: String, detached: bool) -> El {
+fn branch_button(s: &State, t: &Tokens, shown: El, detached: bool) -> El {
     let mut b = row().key("branch-name").h(24.0).px(8.0).center_y().shrink().min_w(0.0).radius(3.0).hover_fill(t.hover).role("button")
-        .child(text(shown).font(BASE).color(t.text).truncate().shrink().min_w(0.0));
+        .child(shown.truncate().shrink().min_w(0.0));
     if detached { b = b.child(text("detached").font(META).color(t.muted)); }
     crate::ui::keyed(b, s.is_phone()).focus_ring(2.0, -2.0, t.accent)
 }
 
-/// The composer's location line's branch button; `shown` is `branch` as far as there is room.
+/// The composer's location line's branch button, in the path's type; `shown` is `branch` as far as there is room.
 pub fn line_branch_button(s: &State, t: &Tokens, shown: String, branch: &str, detached: bool) -> El {
     let label = format!("Switch branch: {branch}");
-    branch_button(s, t, shown, detached).label(label.clone()).help(label).on_press(crate::ui::switch_line_branch)
+    branch_button(s, t, text(shown).font(MONO).color(t.muted), detached).label(label.clone()).help(label).on_press(crate::ui::switch_line_branch)
 }
 
-/// The branch picker button and sync/publish button, shared by the pane footer and the composer's
-/// status area. `k` is optional so the status area can draw it without a kit in tests. `fit` is what
-/// the composer's narrow location line has room for; `None` draws everything.
-pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens, fit: Option<&BranchFit<'_>>) -> El {
+/// The branch picker button and sync/publish button in Source Control's footer.
+fn branch_sync_controls(s: &State, k: &Kit, t: &Tokens) -> El {
     let mut r = row().key("scm-branch-sync").gap(4.0).center_y().shrink().min_w(0.0).clip_rounded(0.0);
-    let other = fit.and_then(|f| f.other);
-    let st = if let Some(other) = other { &other.status } else {
-        let Some(Ok(st)) = &s.scm.status else {
-            let Some(Err(_)) = &s.scm.status else {
-                return r.child(text("Reading Git…").font(META).color(t.muted));
-            };
-            return r;
+    let Some(Ok(st)) = &s.scm.status else {
+        let Some(Err(_)) = &s.scm.status else {
+            return r.child(text("Reading Git…").font(META).color(t.muted));
         };
-        st
+        return r;
     };
-    let has_push = other.map_or_else(|| s.scm.push_upstream.is_some(), |o| o.push_upstream);
-    let running = other.is_none() && s.scm.running;
-    // Another checkout's controls point Source Control there before anything runs.
-    let press = move |action: &'static str| {
-        let own = other.is_none();
-        move |s: &mut State, tx: &mut Tx| if own { confirm_action(s, action, None) } else { crate::ui::press_line(s, tx, action) }
-    };
-    let blocked = refused_by_operation(st, "refresh_block");
-    let _ = blocked;
+    let running = s.scm.running;
+    let press = |action: &'static str| move |s: &mut State| confirm_action(s, action, None);
     let branch = branch_label(st);
-    if let Some(f) = fit {
-        if let Some(shown) = f.branch.clone() { r = r.child(line_branch_button(s, t, shown, &branch, st.head.detached)); }
-    } else {
-        let b = branch_button(s, t, branch.clone(), st.head.detached).label(format!("Branch: {branch}"));
-        r = r.child(b.on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "git.switch", tx)));
-    }
-    if fit.is_some_and(|f| !f.sync) { return r; }
+    let b = branch_button(s, t, text(branch.clone()).font(BASE).color(t.text), st.head.detached).label(format!("Branch: {branch}"));
+    r = r.child(b.on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "git.switch", tx)));
     // Rings inside these: the footer row clips, and would cut an outer one to a sliver.
     let inside = |el: El| el.focus_ring(2.0, -2.0, t.accent);
     if let Some(up) = &st.upstream {
@@ -849,20 +818,20 @@ pub fn branch_sync_controls(s: &State, k: Option<&Kit>, t: &Tokens, fit: Option<
             .label(format!("Sync, behind {behind}, ahead {ahead}"))
             .help(format!("Pull and push with {up} (git.sync)"))
             .child(if running {
-                match k { Some(k) => Spinner::new().size(11.0).color(t.secondary).build(k), None => text("…").font(META).color(t.secondary) }
+                Spinner::new().size(11.0).color(t.secondary).build(k)
             } else { text(format!("↓{behind} ↑{ahead}")).font(META).color(if disabled { t.muted } else { t.secondary }) });
         if !disabled { sync = inside(crate::ui::keyed(sync, s.is_phone())).hover_fill(t.hover).on_press(press("sync")); }
         r = r.child(sync);
-    } else if has_push {
+    } else if s.scm.push_upstream.is_some() {
         let disabled = refused_by_operation(st, "push");
         let mut publish = el().key("git-publish").h(24.0).px(8.0).gap(4.0).center_y().radius(3.0).role("button").label("Publish branch")
             .help("Push and set the upstream branch")
             .child(if running {
-                match k { Some(k) => Spinner::new().size(11.0).color(t.secondary).build(k), None => text("…").font(META).color(t.secondary) }
+                Spinner::new().size(11.0).color(t.secondary).build(k)
             } else { text("Publish").font(META).color(if disabled { t.muted } else { t.secondary }) });
         if !disabled { publish = inside(crate::ui::keyed(publish, s.is_phone())).hover_fill(t.hover).on_press(press("push")); }
         r = r.child(publish);
-    } else if fit.is_none_or(|f| f.upstream_label) {
+    } else {
         r = r.child(row().key("git-sync").h(24.0).px(8.0).center_y().shrink().min_w(0.0).clip_rounded(0.0).radius(3.0).label("No upstream")
             .child(text("No upstream").font(META).color(t.muted).truncate().shrink().min_w(0.0)));
     }
@@ -1185,7 +1154,7 @@ pub fn pane(s: &State, k: &Kit, t: &Tokens) -> El {
     }
     if s.scm.stash_menu { bottom.push(stash_panel(s, t)); }
     let mut footer = row().key("scm-footer").w_full().px(8.0).py(4.0).gap(6.0).center_y()
-        .child(branch_sync_controls(s, Some(k), t, None).grow(1.0).min_w(0.0));
+        .child(branch_sync_controls(s, k, t).grow(1.0).min_w(0.0));
     let delta = if s.scm.stash_count() > 0 { format!("Stash {}", s.scm.stash_count()) } else { "Stash".to_owned() };
     footer = footer.child(el().key("stash-menu").h(24.0).px(8.0).center_y().radius(3.0).hover_fill(t.hover).role("button").label("Stash menu")
         .child(text(format!("{delta} ▾")).font(META).color(t.secondary))

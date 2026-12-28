@@ -273,16 +273,17 @@ fn the_keyboard_carries_a_reader_at_the_end_and_leaves_one_above_in_place() {
 }
 
 #[test]
-fn a_short_conversation_stays_on_the_composer_through_the_keyboard() {
+fn a_short_conversation_stays_under_the_bar_through_the_keyboard() {
     let mut rt = runtime(390.0, false, 1);
     rt.update(|s, _| { s.model.sessions.get_mut("s").unwrap().status = "busy".into(); s.model.bump(); });
     frames(&mut rt, 60);
-    let gap = |rt: &Rt| rect(rt, "composer-card")[1] - text_y(rt, "message number 0");
-    let rest = gap(&rt);
+    let bar = rect(&rt, "header");
+    let rest = text_y(&rt, "message number 0");
+    assert!(rest > bar[1] + bar[3] && rest < bar[1] + bar[3] + 60.0, "not at the top: {rest}");
     for inset in [300.0, 0.0] {
         rt.set_keyboard_inset(inset);
         frames(&mut rt, 60);
-        assert!((gap(&rt) - rest).abs() < 1.0, "{inset}: {} was {rest}", gap(&rt));
+        assert!((text_y(&rt, "message number 0") - rest).abs() < 1.0, "{inset}: {} was {rest}", text_y(&rt, "message number 0"));
     }
 }
 

@@ -119,7 +119,7 @@ fn caption(s: &State, target: &Target) -> String {
     }
 }
 
-/// The phone's menu: a raised sheet from the bottom with 56 pt rows.
+/// The phone's menu: a raised sheet from the bottom with 48 pt rows.
 fn phone_sheet(caption: &str, rows: &[(&'static Cmd, Result<(), String>)], t: &Tokens, inset: f32) -> El {
     let mut list = col().key("row-menu").w_full().corners([style::SHEET, style::SHEET, 0.0, 0.0]).fill(t.raised)
         .pb(sheet_bottom(inset))
@@ -136,9 +136,9 @@ fn phone_sheet(caption: &str, rows: &[(&'static Cmd, Result<(), String>)], t: &T
         }
         let mark = if danger { &crate::icons::X } else if c.id.contains("archive") { &crate::icons::ARCHIVE } else { &crate::icons::EDIT };
         let ink = if !ok { t.faint } else if danger { t.error } else { t.text };
-        let mut item = row().key(c.id.clone()).w_full().min_h(56.0).pl(style::EDGE).pr(style::RIGHT).center_y().role("button").label(c.title.clone())
+        let mut item = row().key(c.id.clone()).w_full().min_h(48.0).pl(style::TEXT).pr(style::RIGHT).center_y().role("button").label(c.title.clone())
             .child(text(c.title.clone()).font(style::list(400.0)).color(ink))
-            .child(el().absolute(style::LEAD - 10.0, 18.0).child(crate::phone_parts::glyph(mark, 20.0, if ok && !danger { t.secondary } else { ink })));
+            .child(el().absolute(style::EDGE, 15.0).child(crate::phone_parts::glyph(mark, 18.0, if ok && !danger { t.secondary } else { ink })));
         if ok { item = item.press_fill(style::pressed(t, t.raised)); } else if let Err(why) = avail { item = item.help(why.clone()); }
         list = list.child(item.on_press(move |s: &mut State, tx: &mut Tx| {
             // The command reads its row from the open menu.

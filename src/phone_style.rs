@@ -5,18 +5,24 @@ use rune::{Color, El, TextStyle, Transition, el, text};
 use crate::theme::Tokens;
 
 pub const GUTTER: f32 = 16.0;
-pub const CARD: f32 = 14.0;
-pub const INSET: f32 = 10.0;
-pub const BUTTON: f32 = 48.0;
-pub const BUTTON_RADIUS: f32 = 12.0;
+pub const CARD: f32 = 6.0;
+pub const INSET: f32 = 4.0;
+pub const BUTTON: f32 = 44.0;
+pub const BUTTON_RADIUS: f32 = 6.0;
 pub const TARGET: f32 = 44.0;
 pub const DOCK: f32 = SHEET;
-/// The one text edge and the right margin. Marks sit in the leading column, centred at `LEAD`.
-pub const EDGE: f32 = 48.0;
+/// The one text edge and the right margin.
+pub const EDGE: f32 = 20.0;
 pub const RIGHT: f32 = 20.0;
-pub const LEAD: f32 = 24.0;
-/// The composer's and the sheets' top corners.
-pub const SHEET: f32 = 24.0;
+/// A row that has a mark starts its text here; the mark is centred at `LEAD`, its left side on the text edge.
+pub const TEXT: f32 = 52.0;
+pub const LEAD: f32 = 30.0;
+/// The Sessions list's column of times.
+pub const TIMES: f32 = 44.0;
+/// The picker and menu sheets' top corners.
+pub const SHEET: f32 = 10.0;
+/// The amber rule of a request.
+pub const RULE: f32 = 3.0;
 
 // Three tokens docs/phone-design.md asks for that the shared interface theme does not have yet.
 /// `surface.scrim`: the dim under a modal sheet.
@@ -36,15 +42,17 @@ pub fn scaled(mut s: TextStyle) -> TextStyle {
 }
 
 fn style(size: f32, weight: f32, line: f32) -> TextStyle { scaled(TextStyle::new(size, weight).lh(line)) }
-pub fn display() -> TextStyle { style(34.0, 700.0, 40.0).tracking(-0.9) }
-pub fn conv_title() -> TextStyle { style(28.0, 700.0, 34.0).tracking(-0.6) }
-pub fn heading() -> TextStyle { style(24.0, 700.0, 30.0).tracking(-0.45) }
-pub fn body(weight: f32) -> TextStyle { style(17.0, weight, 26.0) }
-pub fn list(weight: f32) -> TextStyle { style(17.0, weight, 23.0) }
-pub fn meta(weight: f32) -> TextStyle { style(15.0, weight, 20.0) }
-pub fn time() -> TextStyle { meta(400.0).features("'tnum' 1") }
-pub fn mono() -> TextStyle { scaled(TextStyle::new(16.0, 400.0).lh(24.0).mono()) }
-pub fn small(weight: f32) -> TextStyle { style(13.0, weight, 17.0) }
+/// A root page's title.
+pub fn display() -> TextStyle { style(20.0, 700.0, 26.0).tracking(-0.2) }
+pub fn heading() -> TextStyle { style(17.0, 700.0, 23.0) }
+pub fn body(weight: f32) -> TextStyle { style(16.0, weight, 24.0) }
+pub fn list(weight: f32) -> TextStyle { style(15.0, weight, 21.0) }
+pub fn meta(weight: f32) -> TextStyle { style(14.0, weight, 19.0) }
+/// Times and figures.
+pub fn time() -> TextStyle { scaled(TextStyle::new(13.0, 400.0).lh(19.0).mono()) }
+pub fn mono() -> TextStyle { scaled(TextStyle::new(14.0, 400.0).lh(21.0).mono()) }
+/// Section heads and a bar's sub line.
+pub fn small(weight: f32) -> TextStyle { scaled(TextStyle::new(12.0, weight).lh(16.0).mono()) }
 
 /// `over` laid on `under` at `k`: the one place a shade is derived from two tokens. `Color` is linear, so the
 /// mix is made on gamma-encoded values; a linear one turns a slight tint of white over dark into mid grey.
@@ -79,18 +87,17 @@ pub fn press(e: El, t: &Tokens, fill: Color) -> El { touch(e, t, fill).press_sca
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind { Filled, Outlined, Quiet }
 
-/// A 48 pt button: filled, ghost (outlined) or key (quiet). `on` is the surface a ghost rests on.
+/// A 44 pt button: filled, ghost (outlined) or key (quiet). `on` is the surface a ghost rests on.
 pub fn button(key: &str, label: &str, kind: Kind, t: &Tokens, on: Color) -> El {
     let (fill, ink) = match kind {
         Kind::Filled => (t.text, t.canvas),
         Kind::Outlined => (on, t.text),
         Kind::Quiet => (t.row_selected, t.text),
     };
-    let weight = if kind == Kind::Quiet { 500.0 } else { 700.0 };
-    let mut b = el().key(key.to_owned()).min_h(BUTTON).px(8.0).radius(BUTTON_RADIUS).center().fill(fill)
+    let mut b = el().key(key.to_owned()).min_h(BUTTON).px(6.0).radius(BUTTON_RADIUS).center().fill(fill)
         .role("button").label(label.to_owned());
-    if kind == Kind::Outlined { b = b.border(1.5, t.border_strong); }
-    press(b, t, fill).child(text(label.to_owned()).font(style(17.0, weight, 22.0)).color(ink).truncate())
+    if kind == Kind::Outlined { b = b.border(1.0, t.border_strong); }
+    press(b, t, fill).child(text(label.to_owned()).font(style(15.0, 500.0, 20.0)).color(ink).truncate())
 }
 
 /// How a card or the needs-you strip arrives and leaves: a short fade and a few points of travel.

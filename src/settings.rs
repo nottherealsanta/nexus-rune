@@ -2125,8 +2125,10 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
             }
             let source = if s.catalog_source.is_empty() { "models.dev".to_owned() } else { s.catalog_source.clone() };
             let source = if source.starts_with("cache") { display_option(&source) } else { source };
-            // The phone's groups are its raised cards.
-            let surface = || if s.is_phone() { phone_style::card(t, s.resolved_dark.get()).clip_rounded(phone_style::CARD) } else { self::group(t) };
+            // The phone's groups are plain rows on the page, under a small head.
+            let phone = s.is_phone();
+            let surface = || if phone { col().w_full() } else { self::group(t) };
+            let head = |title: &str| if phone { row().w_full().px(16.0).pt(8.0).child(text(title.to_owned()).font(phone_style::small(500.0)).color(t.muted)) } else { section_head(title, None, t) };
             let mut group = surface().key("providers-connected-card");
             let providers = providers_in(s, true);
             let mut first = true;
@@ -2156,7 +2158,7 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                 } else {
                     secondary_button("+ Connect provider".into(), "provider-connect".into(), t, |s: &mut State| { s.provider_connect_picker = true; })
                 }));
-            c = c.child(col().w_full().gap(8.0).child(section_head("Connected", None, t)).child(group));
+            c = c.child(col().w_full().gap(if phone { 0.0 } else { 8.0 }).child(head("Connected")).child(group));
             let catalog = surface()
                 .child(row().key("model-catalog").w_full().min_h(52.0).px(16.0).py(12.0).gap(12.0).center_y()
                     .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0)
@@ -2167,7 +2169,7 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
                     } else {
                         secondary_button("Refresh models".into(), "setting-model-refresh".into(), t, crate::app::refresh_catalog)
                     }));
-            c = c.child(col().w_full().gap(8.0).child(section_head("Catalog", None, t)).child(catalog));
+            c = c.child(col().w_full().gap(if phone { 0.0 } else { 8.0 }).child(head("Catalog")).child(catalog));
         }
         "agents" => {
             let selected = s.settings_data.get("agent_detail").and_then(Value::as_str);

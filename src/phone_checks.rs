@@ -351,15 +351,71 @@ fn the_root_titles_share_one_line() {
         let mut rt = runtime("title-", page, vec![]);
         rt.update(move |s, tx| { set(s); tx.animated(); });
         wait(&mut rt, 1.0);
-        let r = find(&rt, "large-title").expect("large title").rect;
-        // Their tops: the Sessions and Settings rows carry padding under the text.
-        r[1]
+        let r = find(&rt, "root-title").expect("title bar").rect;
+        (r[1], r[3])
     };
     let home = title(Page::Sessions, |_| {});
     assert_eq!(title(Page::Settings, |_| {}), home, "Settings");
     assert_eq!(title(Page::Manager, |_| {}), home, "Manager, idle");
     assert_eq!(title(Page::Manager, |s| s.phone.manager.call = Some(Default::default())), home, "Manager, in a call");
     assert_eq!(title(Page::Manager, |s| s.phone.manager.lines.push((true, "Hello".into()))), home, "Manager, transcript");
+}
+
+#[test]
+fn an_edit_of_a_waiting_message_can_be_cancelled_by_touch() {
+    let _seen = fake_core();
+    let mut rt = runtime("edit-", Page::Conversation, vec![]);
+    rt.update(|s, tx| {
+        s.draft = rune::TextEdit::new("queued words");
+        s.editing = Some(crate::compose::Editing { session: "edit-1".into(), id: "inp".into() });
+        tx.animated();
+    });
+    wait(&mut rt, 0.5);
+    assert!(find(&rt, "edit-note").is_some(), "nothing says this is an edit");
+    let cancel = at(&rt, "edit-cancel");
+    tap(&mut rt, cancel);
+    wait(&mut rt, 0.5);
+    assert!(rt.state.editing.is_none() && rt.state.draft.text.is_empty());
+    assert!(find(&rt, "edit-note").is_none());
+}
+
+#[test]
+fn what_may_be_a_failure_shows_on_the_phone_and_good_news_does_not() {
+    let _seen = fake_core();
+    for (tag, notice, shown) in [
+        ("model-", "Pick a model first", true),
+        ("read-only-", "Core is not connected: the view is read-only.", true),
+        ("raw-", "HTTP 500 from /api/session", true),
+        ("copied-", "Copied path", false),
+        ("saved-", "Saved", false),
+    ] {
+        let mut rt = runtime(tag, Page::Conversation, vec![]);
+        rt.update(move |s, tx| { s.notice = Some(notice.into()); crate::alerts::flush_notice(s); tx.animated(); });
+        wait(&mut rt, 0.1);
+        assert_eq!(find(&rt, "failure").is_some(), shown, "{notice}");
+    }
+}
+
+#[test]
+fn the_project_sheet_chooses_the_list_and_drags_closed() {
+    let _seen = fake_core();
+    let mut rt = runtime("sheet-", Page::Sessions, vec![]);
+    let title = at(&rt, "project");
+    tap(&mut rt, title);
+    wait(&mut rt, 1.0);
+    let r = find(&rt, "project-menu").expect("the sheet").rect;
+    assert!((r[1] + r[3] - 844.0).abs() < 1.0, "not at the bottom: {r:?}");
+    down(&mut rt, (195.0, r[1] + 8.0));
+    drag(&mut rt, (195.0, r[1] + 8.0), (195.0, r[1] + 200.0));
+    up(&mut rt, (195.0, r[1] + 200.0));
+    wait(&mut rt, 1.0);
+    assert!(!rt.state.phone.project_menu && find(&rt, "project-menu").is_none(), "a drag did not close it");
+    tap(&mut rt, title);
+    wait(&mut rt, 1.0);
+    let all = at(&rt, "all");
+    tap(&mut rt, all);
+    wait(&mut rt, 1.0);
+    assert!(rt.state.phone.all_projects && !rt.state.phone.project_menu);
 }
 
 #[test]
@@ -609,11 +665,10 @@ fn idle_phone_frames_are_ten_a_second_or_none() {
     assert!(idle_frames("fps-settings-", Page::Settings, false, true, false, 5.0).is_empty(), "Settings asked for frames");
     assert!(idle_frames("fps-quiet-", Page::Sessions, false, false, false, 5.0).is_empty(), "an idle list asked for frames");
     assert!(idle_frames("fps-still-", Page::Sessions, true, true, false, 5.0).is_empty(), "reduced motion asked for frames");
-    // An open running conversation: the header spinner at 10 a second plus the timer's second.
+    // An open running conversation: only its timer's seconds.
     let conv = idle_frames("fps-conv-", Page::Conversation, false, true, true, 2.0);
-    assert!((15..=26).contains(&conv.len()), "running conversation: {} frames in 2 s", conv.len());
-    // Under reduced motion its spinner is still; only the visible timer's seconds tick.
+    assert!((1..=6).contains(&conv.len()), "running conversation: {} frames in 2 s", conv.len());
     let still = idle_frames("fps-conv-still-", Page::Conversation, true, true, true, 5.0);
-    // The spinner is still; only the visible timer's seconds (and the layout settle each redraw takes) redraw.
+    // The seconds, and the layout settle each redraw takes.
     assert!(still.len() <= 15, "reduced-motion conversation drew {} frames in 5 s", still.len());
 }

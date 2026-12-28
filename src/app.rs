@@ -87,10 +87,13 @@ pub struct PromptAnchor {
     pub eased: bool,
     /// The offset held once eased, recomputed from the session's layout.
     pub hold: Option<f32>,
+    /// The reader hand-scrolled away: the anchor stays, the view keeps their offset until they
+    /// return to the end and the gesture settles.
+    pub suspended: bool,
 }
 
 impl PromptAnchor {
-    pub fn new(key: impl Into<String>) -> Self { Self { key: key.into(), eased: false, hold: None } }
+    pub fn new(key: impl Into<String>) -> Self { Self { key: key.into(), eased: false, hold: None, suspended: false } }
 }
 
 /// The shell visibility zen mode replaces, restored exactly when it ends.
@@ -308,6 +311,7 @@ pub struct State {
     /// The handshake's `/api/info`, applied when its stream goes live.
     sync_info: Option<Value>,
     pub saved_list: crate::saved_list::SavedList,
+    pub saved_drafts: crate::saved_drafts::SavedDrafts,
     /// A trigger asked for the selected session's conversation and nothing has answered it yet.
     pub load_wanted: bool,
     /// Live deltas were applied without a rebuild; the next poll draws them.
@@ -602,6 +606,7 @@ impl State {
             history_epoch: 0,
             sync_info: None,
             saved_list: Default::default(),
+            saved_drafts: Default::default(),
             load_wanted: false,
             deltas_undrawn: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -754,6 +759,21 @@ impl State {
         tree.branch.clone().or_else(|| (!tree.main).then(|| tree.path.trim_end_matches('/').rsplit('/').next().unwrap_or("worktree").to_owned()))
     }
 
+    /// A session row's checkout: its label and whether it is a linked worktree. A directory in none of the
+    /// project's listed checkouts (a worktree of a submodule or of another repository) goes by its folder name.
+    pub fn row_checkout(&self, project: &str, directory: &str) -> Option<(String, bool)> {
+        let trim = |p: &str| p.trim_end_matches('/').to_owned();
+        let within = |dir: &str, root: &str| dir == root || dir.starts_with(&format!("{root}/"));
+        let dir = trim(directory);
+        let trees = self.worktrees.get(project).filter(|trees| !trees.is_empty())?;
+        if let Some(tree) = trees.iter().filter(|t| within(&dir, &trim(&t.path))).max_by_key(|t| t.path.len()) {
+            return self.branch_of(project, directory).map(|label| (label, !tree.main));
+        }
+        let root = trim(&self.model.projects.get(project)?.path);
+        if within(&dir, &root) { return None; }
+        dir.rsplit('/').next().filter(|name| !name.is_empty()).map(|name| (name.to_owned(), true))
+    }
+
     pub fn toggle(&mut self, key: &str) {
         if !self.toggled.remove(key) { self.toggled.insert(key.to_owned()); }
         self.ui_version += 1;
@@ -827,10 +847,13 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         let manual_scroll = s.timeline_scrolls.borrow_mut().take_manual("timeline");
         let m = s.rail.get_mut("timeline").expect("checked above");
         if manual_scroll {
-            // A hand scroll during the eased opening wins: it releases the anchor at once.
+            // A hand scroll during the eased opening suspends the anchor where it is.
             if let Some((id, _)) = &m.first_animation {
-                s.first_prompt_sessions.remove(id);
-                s.prompt_anchors.remove(id);
+                let anchor = (m.content_h - m.view_h).max(0.0);
+                let a = s.prompt_anchors.entry(id.clone()).or_default();
+                a.eased = true;
+                a.suspended = true;
+                a.hold = Some(anchor);
             }
             m.first_animation = None;
             m.first_motion = None;
@@ -905,6 +928,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     crate::compose::load_history(s);
     load_shown(s);
     crate::saved_list::poll(s);
+    crate::saved_drafts::poll(s);
     crate::compose::refresh_mention(s);
     let panes_changed = crate::panes::poll_watch(s, tx);
     crate::timeline_images::poll(s);
@@ -945,6 +969,23 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     for scope in &settled {
         s.scroll_settle.remove(scope);
         s.scroll_active.remove(scope);
+        if scope == "timeline" {
+            let Some(id) = s.model.selected().map(str::to_owned) else { continue };
+            let follow = s.timeline_scrolls.borrow().sessions.get(&id).is_some_and(|p| p.follow);
+            let suspended = s.prompt_anchors.get(&id).is_some_and(|a| a.suspended);
+            if follow && suspended && s.first_prompt_sessions.contains(&id) {
+                if let Some(m) = s.rail.get_mut("timeline") {
+                    let anchor = (m.content_h - m.view_h).max(0.0);
+                    m.first_hold = Some((id.clone(), anchor));
+                    if let Some(a) = s.prompt_anchors.get_mut(&id) {
+                        a.suspended = false;
+                        a.eased = true;
+                        a.hold = Some(anchor);
+                    }
+                    tx.scroll_to_y("timeline", anchor);
+                }
+            }
+        }
     }
     if !settled.is_empty() {
         // Rail marks and the accessible sticky header follow the gesture's end with one rebuild;
@@ -1084,7 +1125,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             let offline = format!("reconnecting: attempt {attempt} in {retry_in:.1}s ({reason})");
             crate::alerts::classify_offline(s, &offline);
             s.conn = Conn::Offline(offline);
-            if s.alerts.auth_failed { crate::saved_list::forget(s); }
+            if s.alerts.auth_failed { crate::saved_list::forget(s); crate::saved_drafts::forget(s); }
             crate::compose::clear_pending_rows(s);
         }
         SyncMsg::Offline(why) => {
@@ -1094,7 +1135,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             s.browser.registered_stream = None;
             crate::alerts::classify_offline(s, &why);
             s.conn = Conn::Offline(why);
-            if s.alerts.auth_failed { crate::saved_list::forget(s); }
+            if s.alerts.auth_failed { crate::saved_list::forget(s); crate::saved_drafts::forget(s); }
             crate::compose::clear_pending_rows(s);
         }
         SyncMsg::Incompatible { core, client_older } => {
@@ -1175,6 +1216,11 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                     crate::layout::close_archived_sessions(s, &ids);
                 }
                 if ty == "disk.space" { crate::status::set_disk(s, v.get("data").unwrap_or(&Value::Null)); }
+                if ty == "session.deleted" {
+                    if let Some(id) = v.pointer("/data/id").and_then(Value::as_str).or(owner) {
+                        crate::saved_drafts::drop_session(s, id, sel.as_deref() == Some(id));
+                    }
+                }
                 // Core's own event replaces the local row it confirms (FIFO per session and kind).
                 crate::compose::settle_pending_row(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
                 crate::alerts::settle_pending(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
@@ -2344,6 +2390,12 @@ mod tests {
                 {"id":"s2","project_id":"b","directory":"/tmp/b"},{"id":"s3","project_id":"b","directory":"/tmp/b"}]
         }));
         let tree = |p: &str| vec![Worktree { path: p.into(), branch: None, main: true }];
+        assert_eq!(s.row_checkout("a", "/tmp/wt/x"), None, "nothing until the checkouts are listed");
+        s.worktrees.insert("a".into(), vec![Worktree { path: "/tmp/a".into(), branch: Some("main".into()), main: true },
+            Worktree { path: "/tmp/wt/feat".into(), branch: Some("feat/x".into()), main: false }]);
+        assert_eq!(s.row_checkout("a", "/tmp/a/src"), Some(("main".into(), false)));
+        assert_eq!(s.row_checkout("a", "/tmp/wt/feat"), Some(("feat/x".into(), true)));
+        assert_eq!(s.row_checkout("a", "/tmp/wt/submodule-tree/"), Some(("submodule-tree".into(), true)), "a submodule's worktree");
         s.worktrees.insert("a".into(), tree("/tmp/a"));
         s.worktrees.insert("b".into(), tree("/tmp/b"));
         s.project = Some("b".into());

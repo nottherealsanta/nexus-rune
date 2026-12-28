@@ -3261,8 +3261,8 @@ fn continue_sends_one_request_on_a_double_press() {
 #[test]
 fn continue_takes_enter_and_space_and_sends_one_request() {
     for key in ["Enter", " "] {
-        // Six Tabs from the composer reach the footer's Continue; the second press finds it gone.
-        let mut events: Vec<String> = (0..6).map(|i| format!(r#"{{"t":{},"type":"key","name":"Tab"}}"#, 1.2 + f64::from(i) * 0.05)).collect();
+        // One Tab from the draft reaches Continue beside it; the second press finds it gone.
+        let mut events = vec![r#"{"t":1.2,"type":"key","name":"Tab"}"#.to_owned()];
         events.extend([1.6, 1.8].map(|t| format!(r#"{{"t":{t},"type":"key","name":"{key}"}}"#)));
         let r = run_client_at("cut-keys", "1440x900", Some("s1"), Some(&format!("[{}]", events.join(","))), "2.5", fake_core(cut_body));
         assert_eq!(r.log.iter().filter(|l| *l == "POST /api/session/s1/continue").count(), 1, "{key:?}: {:?}", r.log);
@@ -3288,21 +3288,17 @@ fn the_line_branch_opens_the_picker_for_the_sessions_worktree() {
     let r = run_client_at("tree-switch", "1440x900", Some("s1"), Some(script), "3.5", fake_core(tree_body));
     assert!(r.log.iter().any(|l| l.starts_with("GET /api/project/p1/git?worktree=") && l.ends_with("feat")), "{:?}", r.log);
     assert!(r.keyed("branch:main"), "the picker is open: {:?}", r.texts());
-    assert!(r.keyed("git-sync"), "the line now has the worktree's own counts");
 }
 
 #[test]
-fn a_worktree_session_shows_its_own_counts_and_pressing_them_syncs_that_checkout() {
+fn a_worktree_sessions_line_reads_its_branch_once_and_has_no_sync_or_publish() {
     let feat = |r: &Run| r.log.iter().filter(|l| l.starts_with("GET /api/project/p1/git?worktree=") && l.ends_with("feat")).count();
     let r = run_client_at("tree-counts", "1440x900", Some("s1"), None, "3", fake_core(tree_body));
-    assert!(r.elements.iter().any(|e| e["label"] == "Sync, behind 0, ahead 3"), "{:?}", r.texts());
+    assert!(r.elements.iter().any(|e| e["label"] == "Switch branch: feat"), "{:?}", r.texts());
+    assert!(!r.keyed("git-sync") && !r.keyed("git-publish"), "those are Source Control's: {:?}", r.texts());
     assert_eq!(feat(&r), 1, "read once, not polled: {:?}", r.log);
     let phone = run_client_at("tree-phone", "390x844", Some("s1"), None, "3", fake_core(tree_body));
     assert_eq!(feat(&phone), 0, "{:?}", phone.log);
-    let script = r#"[{"t":2.0,"type":"tap","key":"git-sync"}]"#;
-    let r = run_client_at("tree-sync", "1440x900", Some("s1"), Some(script), "3.5", fake_core(tree_body));
-    assert!(r.log.iter().any(|l| l.starts_with("GET /api/project/p1/git/live?worktree=") && l.ends_with("feat")), "{:?}", r.log);
-    assert!(!r.log.iter().any(|l| l == "GET /api/project/p1/git/live"), "{:?}", r.log);
 }
 
 #[test]
@@ -6135,8 +6131,10 @@ fn inside(r: &[f64; 4], e: &serde_json::Value) -> bool {
 fn the_composer_row_orders_agent_model_provider_effort_then_usage_mic_and_send() {
     let r = run_client("composer-row", "1200x800", Some("s1"), None, "3.2");
     let keys = ["agent", "model", "effort", "mic", "send"];
-    // The percentage lives in the footer, under the controls.
-    assert!(rect(&r, "usage")[1] > rect(&r, "send")[1] + rect(&r, "send")[3]);
+    // The percentage sits right above the send button, ending at its right edge.
+    let (usage, send) = (rect(&r, "usage"), rect(&r, "send"));
+    assert!(usage[1] + usage[3] <= send[1], "usage {usage:?} is not above send {send:?}");
+    assert!((usage[0] + usage[2] - send[0] - send[2]).abs() <= 1.0, "usage {usage:?} does not end with send {send:?}");
     let xs: Vec<f64> = keys.iter().map(|k| rect(&r, k)[0]).collect();
     assert!(xs.windows(2).all(|w| w[0] < w[1]), "row order {keys:?} is {xs:?}");
     // The provider is part of the model control, not a separate label.
@@ -6267,6 +6265,18 @@ fn multiline_typing_grows_composer_immediately() {
 }
 
 #[test]
+fn a_long_draft_wraps_before_the_usage_readout_which_stays_right_above_send() {
+    // Scripted typing is one key at a time (about 27 a second), so the snapshot waits for all of it.
+    let long = "a long draft that wraps over several lines ".repeat(4);
+    let script = format!(r#"[{{"t":1.2,"type":"tap","key":"composer"}},{{"t":1.4,"type":"type","text":"{long}"}}]"#);
+    let r = run_client("composer-long-draft", "1200x800", Some("s1"), Some(&script), "9.5");
+    let (draft, usage, send) = (rect(&r, "composer"), rect(&r, "usage"), rect(&r, "send"));
+    assert!(draft[3] >= 48.0, "the draft is on one line: {draft:?}");
+    assert!(draft[0] + draft[2] <= usage[0], "the draft {draft:?} runs under the usage {usage:?}");
+    assert!(usage[1] >= draft[1] + draft[3] - 24.0 && usage[1] + usage[3] <= send[1], "usage {usage:?} is not between the last line of {draft:?} and send {send:?}");
+}
+
+#[test]
 fn bundled_fonts_render_prose_and_code_in_both_themes() {
     let typing = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.6,"type":"type","text":"Review the bundled faces"}]"#;
     for light in [false, true] {
@@ -6391,8 +6401,7 @@ fn location_chips_and_working_share_a_centre_and_never_overlap() {
         let card_mid = card[0] + card[2] / 2.0;
         let chips_mid = indicators[0] + indicators[2] / 2.0;
         assert!(width < 1200.0 || (chips_mid - card_mid).abs() <= 1.5, "{name}: chips centre {chips_mid} vs row centre {card_mid}");
-        // The timer ends one gap before the 80 pt usage slot at the row's right edge.
-        let right = card[0] + card[2] - 21.0 - 80.0 - 8.0;
+        let right = card[0] + card[2] - 21.0;
         assert!((working[0] + working[2] - right).abs() <= 1.5, "{name}: timer right {} vs row right {right}", working[0] + working[2]);
     }
 }
@@ -7439,11 +7448,13 @@ fn phone_composer_popups_overlay_the_timeline_without_moving_it() {
 
 #[test]
 fn phone_session_list_marks_a_finished_unviewed_session_and_clears_it_when_opened() {
-    // The unread mark is an 8 pt dot in the Build agent's blue (docs/phone-design.md, section 3).
+    // The unread mark is an 8 pt blue dot, centred inside the row's mark (docs/phone-design.md, Session row).
     let unread = run_client("sidebar-unread-phone-light", "390x844", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"back"}]"#), "3");
     let dot = |r: &Run, key: &str| {
-        let mark = el_with_key(r, key).expect("row mark");
-        mark["rect"][2].as_f64() == Some(8.0) && mark["fill"].as_str() != Some("#00000000")
+        assert!(el_with_key(r, key).is_some(), "{key}: no row mark");
+        let inside = format!("/{key}/");
+        r.elements.iter().any(|e| e["path"].as_str().is_some_and(|p| p.contains(&inside))
+            && e["rect"][2].as_f64() == Some(8.0) && e["fill"].as_str().is_some_and(|f| f != "#00000000"))
     };
     assert!(dot(&unread, "row-status-s2"), "phone unread mark: {:?}", el_with_key(&unread, "row-status-s2"));
     assert!(!dot(&unread, "row-status-s1"), "phone viewed row must stay unmarked");
@@ -7457,10 +7468,8 @@ fn phone_session_list_marks_a_finished_unviewed_session_and_clears_it_when_opene
 
 #[test]
 fn phone_session_list_marks_a_failed_session_until_it_runs_again() {
-    // A failed row shows the warning icon and says so.
+    // A failed row says so in words, without an icon (docs/phone-design.md, Session row).
     let failed = run_client("sidebar-failed-phone-light", "390x844", None, None, "3.2");
-    let mark = el_with_key(&failed, "row-status-s2").expect("s2 row mark");
-    assert_eq!(mark["rect"][2].as_f64(), Some(18.0), "phone failed mark: {mark:?}");
     assert!(failed.texts().contains(&"Failed"), "{:?}", failed.texts());
 
     let running = run_client("sidebar-failed-busy-phone-light", "390x844", None, None, "4.5");
@@ -7598,9 +7607,10 @@ fn composer_picker_hover_is_tight_and_does_not_shift_layout() {
     }
     let busy = run_client("busy-composer-light", "1200x800", Some("s1"), None, "2");
     let usage = rect(&busy, "usage");
-    let place = rect(&busy, "place");
+    let draft = rect(&busy, "composer");
     assert!((usage[3] - 16.0).abs() <= 0.5, "usage text height {} differs from the picker text", usage[3]);
-    assert!((usage[1] + usage[3] / 2.0 - (place[1] + place[3] / 2.0)).abs() <= 1.0, "usage is off the footer line: usage {usage:?}, place {place:?}");
+    assert!((usage[1] + usage[3] / 2.0 - (draft[1] + draft[3] / 2.0)).abs() <= 1.0, "usage is off the draft line: usage {usage:?}, draft {draft:?}");
+    assert!(draft[0] + draft[2] <= usage[0], "the draft runs under the usage: usage {usage:?}, draft {draft:?}");
 }
 
 #[test]

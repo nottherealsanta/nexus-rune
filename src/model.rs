@@ -4,7 +4,9 @@
 //! * The selected session's history comes from `GET …/open`; live deltas fold into `streaming`.
 //! * Nothing is invented: every row shown is a Core message, a pending wait, or the live partial.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use serde_json::Value;
 
@@ -120,6 +122,8 @@ pub struct Session {
     pub last_user: f64,
     /// Start of the latest prompt-started turn (Core's `run_started_at`); absent on older Core.
     pub run_started: Option<f64>,
+    /// Jobs still running in the session and its descendants (Core's `running_shells`).
+    pub running_shells: u64,
     pub directory: String,
     pub created: f64,
     /// The tool call in the parent that started this session (`session` or `fork`).
@@ -450,6 +454,34 @@ pub struct Model {
     pub version: u64,
     /// Bumped by live deltas only (the streaming row).
     pub stream_version: u64,
+    /// Parent-to-children index rebuilt once per model version.
+    pub(crate) children: RefCell<Option<(u64, usize, Rc<ChildIndex>)>>,
+}
+
+/// Sessions grouped by parent id, siblings in `children_of`'s order.
+#[derive(Default)]
+pub(crate) struct ChildIndex {
+    by_parent: HashMap<String, Vec<String>>,
+}
+
+impl ChildIndex {
+    fn build(sessions: &HashMap<String, Session>) -> Self {
+        let mut by_parent: HashMap<String, Vec<&Session>> = HashMap::new();
+        for session in sessions.values() {
+            if let Some(parent) = session.parent_id.as_deref() {
+                by_parent.entry(parent.to_owned()).or_default().push(session);
+            }
+        }
+        let by_parent = by_parent.into_iter().map(|(parent, mut children)| {
+            children.sort_by(|a, b| a.updated.total_cmp(&b.updated).then(a.id.cmp(&b.id)));
+            (parent, children.into_iter().map(|s| s.id.clone()).collect())
+        }).collect();
+        Self { by_parent }
+    }
+
+    fn children(&self, id: &str) -> &[String] {
+        self.by_parent.get(id).map_or(&[], Vec::as_slice)
+    }
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -534,6 +566,7 @@ pub fn session_of(v: &Value) -> Session {
         updated: f(v, "updated"),
         last_user: f(v, "last_user_message_at"),
         run_started: v.get("run_started_at").and_then(Value::as_f64),
+        running_shells: v.get("running_shells").and_then(Value::as_u64).unwrap_or(0),
         directory: s(v, "directory"),
         created: f(v, "created"),
         parent_call_id: s(v, "parent_call_id"),
@@ -1009,9 +1042,27 @@ impl Model {
         Some((head, count))
     }
 
+    fn children_index(&self) -> Rc<ChildIndex> {
+        let len = self.sessions.len();
+        if let Some((version, cached_len, index)) = self.children.borrow().as_ref()
+            && *version == self.version && *cached_len == len
+        {
+            return index.clone();
+        }
+        let index = Rc::new(ChildIndex::build(&self.sessions));
+        *self.children.borrow_mut() = Some((self.version, len, index.clone()));
+        index
+    }
+
     pub fn busy(&self, id: &str) -> bool {
+        let index = self.children_index();
+        self.busy_in(id, &index, &mut HashSet::new())
+    }
+
+    fn busy_in(&self, id: &str, index: &ChildIndex, seen: &mut HashSet<String>) -> bool {
+        if !seen.insert(id.to_owned()) { return false; }
         self.running.contains(id) || self.sessions.get(id).is_some_and(|s| s.status == "busy")
-            || self.sessions.values().any(|c| c.parent_id.as_deref() == Some(id) && self.busy(&c.id))
+            || index.children(id).iter().any(|c| self.busy_in(c, index, seen))
     }
 
     /// The sidebar's status word for a session from the evidence held: `Failed`, `Waiting for approval`, `Waiting for
@@ -1111,9 +1162,8 @@ impl Model {
     }
 
     pub fn children_of(&self, id: &str) -> Vec<&Session> {
-        let mut ss: Vec<&Session> = self.sessions.values().filter(|s| s.parent_id.as_deref() == Some(id)).collect();
-        ss.sort_by(|a, b| a.updated.total_cmp(&b.updated).then(a.id.cmp(&b.id)));
-        ss
+        let index = self.children_index();
+        index.children(id).iter().filter_map(|id| self.sessions.get(id)).collect()
     }
 
     /// Whether `id` is the viewed session or a descendant of it.
@@ -1132,8 +1182,14 @@ impl Model {
     /// A waiting approval or question in the session or anywhere below it.
     /// Waiting on the user: Core's word for a root, else the approvals and questions held here.
     pub fn attention(&self, id: &str) -> bool {
+        let index = self.children_index();
+        self.attention_in(id, &index, &mut HashSet::new())
+    }
+
+    fn attention_in(&self, id: &str, index: &ChildIndex, seen: &mut HashSet<String>) -> bool {
+        if !seen.insert(id.to_owned()) { return false; }
         if let Some(root) = self.core_marks(id) { return root.need.as_ref().is_some_and(|n| n.state == NeedState::Waiting); }
-        self.waiting(id) || self.sessions.values().any(|c| c.parent_id.as_deref() == Some(id) && self.attention(&c.id))
+        self.waiting(id) || index.children(id).iter().any(|c| self.attention_in(c, index, seen))
     }
 
     /// The row whose `attention` stands for this session's marks: a root, when Core sends it.
@@ -1282,6 +1338,19 @@ mod tests {
             assert!(v.live_error.is_none());
             assert!(v.retries.is_empty());
         }
+    }
+
+    #[test]
+    fn running_shells_is_parsed_and_defaults_to_zero_when_missing() {
+        assert_eq!(session_of(&json!({"id":"s1", "running_shells":2})).running_shells, 2);
+        assert_eq!(session_of(&json!({"id":"s1"})).running_shells, 0);
+        let mut m = Model::default();
+        m.apply(&json!({"type":"session.created", "data":{"id":"s1", "running_shells":3}}));
+        assert_eq!(m.sessions["s1"].running_shells, 3);
+        m.apply(&json!({"type":"session.updated", "data":{"id":"s1", "running_shells":1, "revision":2}}));
+        assert_eq!(m.sessions["s1"].running_shells, 1);
+        m.apply(&json!({"type":"session.updated", "data":{"id":"s1", "revision":3}}));
+        assert_eq!(m.sessions["s1"].running_shells, 0);
     }
 
     #[test]

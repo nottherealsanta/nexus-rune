@@ -13,7 +13,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use rune::{Curve, Easing, Effect, El, Icon, KeyEvent, ScrollSpec, TextStyle, Transition, Tx, col, el, icon, memo, row, row_reverse, text};
+use rune::{Curve, Cycle, DotCycle, DotCycleDot, Easing, Effect, El, Icon, KeyEvent, ScrollSpec, TextStyle, Transition, Tx, col, el, icon, memo, row, row_reverse, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown, Placement, Popover, ScrollBar, Spinner, TextArea};
 use serde_json::Value;
 
@@ -48,7 +48,6 @@ fn sticky_opacity(key: &str) -> rune::Live<f32> {
 }
 const RAIL_W: f32 = 40.0;
 const STRIP_H: f32 = 32.0;
-const USAGE_SLOT_W: f32 = 80.0;
 pub const DEFAULT_LEFT_W: f32 = 272.0;
 pub const DEFAULT_RIGHT_W: f32 = 300.0;
 pub const LEFT_MIN_W: f32 = 200.0;
@@ -590,9 +589,9 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
             .child(text("◆").font(BASE).color(t.accent))
             .child(text("waiting for you").font(BASE).color(t.accent).truncate()));
     }
-    // Core's attention has the same waits and more, so "Needs me" stands in for the notice.
+    // Core's attention has the same waits and more, so its dot stands in for the notice.
     let elsewhere = if s.model.has_attention { Vec::new() } else { waiting_elsewhere(&s.model) };
-    if s.model.has_attention { right = right.child(crate::needs::header_button(s, t)); }
+    if s.model.has_attention && let Some(dot) = crate::needs::header_dot(s, t) { right = right.child(dot); }
     if let Some(first) = elsewhere.first().cloned() {
         let n = elsewhere.len();
         let label = format!("{n} other session{} waiting for input", if n == 1 { "" } else { "s" });
@@ -1071,6 +1070,59 @@ mod sidebar_date_group_tests {
     }
 }
 
+/// The second line's idle shell mark: four dots under the status slot, pulsing slowly.
+const SHELL_MARK_SIDE: f32 = 14.0;
+const SHELL_MARK_X: f32 = 1.0;
+const SHELL_MARK_Y: f32 = 3.0;
+const SHELL_DOT_SIZE: f32 = 2.5;
+const SHELL_DOT_GAP: f32 = 2.0;
+const SHELL_PULSE_PERIOD: f32 = 2.4;
+const SHELL_PULSE_FPS: f32 = 8.0;
+const SHELL_PULSE_STILL: f32 = 0.8;
+const SHELL_PULSE_LOW: f32 = 0.45;
+const SHELL_PULSE_HIGH: f32 = 0.90;
+
+fn shell_dots() -> &'static [DotCycleDot] {
+    static DOTS: std::sync::LazyLock<&'static [DotCycleDot]> = std::sync::LazyLock::new(|| {
+        let stops: &'static [(f32, f32)] = Box::leak((0..=24).map(|k| {
+            let u = k as f32 / 24.0;
+            (u, SHELL_PULSE_LOW + (SHELL_PULSE_HIGH - SHELL_PULSE_LOW) * (1.0 - (u * std::f32::consts::TAU).cos()) / 2.0)
+        }).collect::<Vec<_>>().into_boxed_slice());
+        let start = (SHELL_MARK_SIDE - (2.0 * SHELL_DOT_SIZE + SHELL_DOT_GAP)) / 2.0;
+        let pitch = SHELL_DOT_SIZE + SHELL_DOT_GAP;
+        let phases = [0.0, 0.05, 0.10, 0.15];
+        let mut dots = Vec::with_capacity(4);
+        for (i, phase) in phases.into_iter().enumerate() {
+            let (row, col) = (i / 2, i % 2);
+            dots.push(DotCycleDot {
+                x: start + col as f32 * pitch,
+                y: start + row as f32 * pitch,
+                size: SHELL_DOT_SIZE,
+                radius: SHELL_DOT_SIZE / 2.0,
+                still: SHELL_PULSE_STILL,
+                cycle: Some(Cycle { period: SHELL_PULSE_PERIOD, phase, stops, still: SHELL_PULSE_STILL, fps: SHELL_PULSE_FPS }),
+            });
+        }
+        Box::leak(dots.into_boxed_slice())
+    });
+    *DOTS
+}
+
+/// The idle shell mark appears only on a quiet row; a busy row already has its spinner.
+pub(crate) fn show_running_shells(running_shells: u64, busy: bool) -> bool {
+    running_shells > 0 && !busy
+}
+
+pub(crate) fn running_shells_label(running_shells: u64) -> String {
+    if running_shells == 1 { "shell running".into() } else { format!("{running_shells} shells running") }
+}
+
+fn running_shells_mark(id: &str, t: &Tokens) -> El {
+    el().key(format!("row-running-shells-{id}")).absolute(SHELL_MARK_X, SHELL_MARK_Y)
+        .size(SHELL_MARK_SIDE, SHELL_MARK_SIDE).a11y_hidden()
+        .dot_cycle(DotCycle { view: SHELL_MARK_SIDE, color: t.accent, fps: SHELL_PULSE_FPS, dots: shell_dots(), essential: false })
+}
+
 fn status_slot(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     let m = &s.model;
     // The TUI's row mark precedence (waiting, running, error, unread), in the same interface tokens.
@@ -1087,9 +1139,11 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
     let focused = s.session_list_focused && s.focused_session_row.as_deref().map_or(selected, |id| id == ses.id);
     let detail_color = if focused { t.accent } else { t.muted };
     let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
+    let show_shells = show_running_shells(ses.running_shells, m.busy(&ses.id));
     let mut line2 = row().w_full().h(20.0).pl(24.0).gap(4.0).center_y();
-    if let Some(b) = s.branch_of(&ses.project_id, &ses.directory) {
-        line2 = line2.child(text(format!("⌥ {b}")).font(META).color(detail_color).truncate().shrink().min_w(0.0));
+    if let Some((label, linked)) = s.row_checkout(&ses.project_id, &ses.directory) {
+        if linked { line2 = line2.child(glyph(&ic::WORKTREE, 12.0, detail_color).key(format!("row-worktree-{}", ses.id))); }
+        line2 = line2.child(text(if linked { label } else { format!("⌥ {label}") }).font(META).color(detail_color).truncate().shrink().min_w(0.0));
     }
     if let Some(snippet) = snippet {
         line2 = line2.child(text(format!("· {}", snippet.replace(['[', ']'], "").replace(['\n', '\r'], " ")))
@@ -1100,6 +1154,9 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
     let kids = m.children_of(&ses.id).len();
     if kids > 0 {
         line2 = line2.child(text(format!(" · {kids}")).font(META).color(detail_color)).child(glyph(&ic::SESSION, 12.0, detail_color));
+    }
+    if show_shells {
+        line2 = line2.child(running_shells_mark(&ses.id, t));
     }
     let id = ses.id.clone();
     let state = if m.attention(&ses.id) { "needs your input" } else if m.is_failed(&ses.id) { "failed" }
@@ -1124,7 +1181,8 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             let at = tx.press_point().map_or((0.0, 0.0), |p| (p.window_x, p.window_y));
             crate::row_menu::open_session(s, actions_id.clone(), at);
         });
-    let mut r = col().key(ses.id.clone()).w_full().min_h(m::HEIGHT_TOUCH).px(m::SPACE_3).py(m::SPACE_1).radius(m::RADIUS_CONTROL).role("button").focusable(true).no_focus_ring().label(format!("{title}, {state}")).focus_selected(selected).hover_group()
+    let label = if show_shells { format!("{title}, {state}, {}", running_shells_label(ses.running_shells)) } else { format!("{title}, {state}") };
+    let mut r = col().key(ses.id.clone()).w_full().min_h(m::HEIGHT_TOUCH).px(m::SPACE_3).py(m::SPACE_1).radius(m::RADIUS_CONTROL).role("button").focusable(true).no_focus_ring().label(label).focus_selected(selected).hover_group()
         .child(row().w_full().h(20.0).gap(8.0).center_y()
             .child(el().w(16.0).center().child(status_slot(s, &ses.id, k, t)))
             .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if focused { t.accent } else if selected { t.highlight } else { t.text })
@@ -1147,6 +1205,71 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
     if selected { r = r.fill(t.sidebar_selected).radius(0.0); } else { r = r.hover_fill(t.hover); }
     r
+}
+
+#[cfg(test)]
+mod running_shell_tests {
+    use super::*;
+
+    #[test]
+    fn shell_mark_shows_only_when_idle_with_running_shells() {
+        assert!(show_running_shells(1, false));
+        assert!(show_running_shells(2, false));
+        assert!(!show_running_shells(2, true));
+        assert!(!show_running_shells(0, false));
+        assert_eq!(running_shells_label(1), "shell running");
+        assert_eq!(running_shells_label(3), "3 shells running");
+    }
+
+    #[test]
+    fn shell_mark_pulses_four_round_out_of_phase_dots_between_45_and_90_percent() {
+        let dots = shell_dots();
+        assert_eq!(dots.len(), 4);
+        let mut phases = Vec::new();
+        for dot in dots {
+            assert_eq!(dot.size, 2.5);
+            assert_eq!(dot.radius, 1.25);
+            assert_eq!(dot.still, 0.8);
+            let cycle = dot.cycle.expect("pulsing");
+            assert_eq!(cycle.period, 2.4);
+            assert_eq!(cycle.fps, 8.0);
+            assert_eq!(cycle.still, 0.8);
+            let mut low = f32::INFINITY;
+            let mut high = f32::NEG_INFINITY;
+            for k in 0..=240 {
+                let a = cycle.sample(f64::from(k) / 100.0);
+                low = low.min(a);
+                high = high.max(a);
+            }
+            assert!((low - 0.45).abs() < 0.01, "low {low}");
+            assert!((high - 0.90).abs() < 0.01, "high {high}");
+            phases.push(cycle.phase);
+        }
+        phases.sort_by(f32::total_cmp);
+        assert!(phases[0] < phases[3], "dots are slightly out of phase: {phases:?}");
+        let spec = DotCycle { view: SHELL_MARK_SIDE, color: crate::theme::tokens(false).accent, fps: SHELL_PULSE_FPS, dots, essential: false };
+        assert!(spec.held(true), "reduced motion holds the dots still");
+        assert!(!spec.held(false));
+    }
+
+    fn mark_view(state: &(bool, bool), cx: &mut rune::Cx<(bool, bool)>) -> El {
+        cx.reduced_motion(state.1);
+        if state.0 { running_shells_mark("s", crate::theme::tokens(false)) } else { el().size(20.0, 20.0) }
+    }
+
+    fn mark_runtime(show: bool, reduced: bool) -> rune::Runtime<(bool, bool)> {
+        let mut rt = rune::Runtime::new((show, reduced), mark_view, (100.0, 100.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn shell_mark_is_static_with_reduced_motion_and_schedules_nothing_when_hidden() {
+        assert!(mark_runtime(true, false).wake_deadline().is_some(), "a visible pulsing mark schedules its low-rate wake");
+        assert!(mark_runtime(false, false).wake_deadline().is_none(), "no mark, no wake");
+        assert!(mark_runtime(true, true).wake_deadline().is_none(), "reduced motion holds the mark and schedules nothing");
+        assert!(mark_runtime(false, true).wake_deadline().is_none());
+    }
 }
 
 // ------------------------------------------------------------------------------------------- centre
@@ -1716,7 +1839,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                         if m.users.get(&user_key).is_some_and(|&(py, ph)| (py - y).abs() < 0.5 && (ph - h).abs() < 0.5) { tx.live_only(); return; }
                         m.users.insert(user_key.clone(), (y, h));
                         // The anchored row also determines the spacer; other rows need only live rail updates.
-                        if !first { tx.live_only(); }
+                        if !first || s.prompt_anchors.get(&session_id).is_some_and(|a| a.suspended) { tx.live_only(); }
                     });
                 }
                 // 16 px separate the answer from the request or the work above it; work rows sit 8 px apart.
@@ -1792,11 +1915,40 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                     }
                     if m.users.get(&user_key).is_some_and(|&(py, ph)| (py - y).abs() < 0.5 && (ph - h).abs() < 0.5) { tx.live_only(); return; }
                     m.users.insert(user_key.clone(), (y, h));
-                    if !anchor { tx.live_only(); }
+                    if !anchor || s.prompt_anchors.get(&session_id).is_some_and(|a| a.suspended) { tx.live_only(); }
                 });
                 c = c.child(pending_el);
             }
-            if first_prompt { c = c.child(el().key("first-message-spacer").w_full().h(first_spacer)); }
+            if first_prompt {
+                let mut spacer_el = el().key("first-message-spacer").w_full().h(first_spacer);
+                if let Some(key) = anchor_key.clone() {
+                    let rail_scope = scroll_key.clone();
+                    let session_id = v.session_id.clone();
+                    spacer_el = spacer_el.on_layout_tx(move |s: &mut State, _: [f32; 4], tx: &mut Tx| {
+                        let suspended = s.prompt_anchors.get(&session_id).is_some_and(|a| a.suspended);
+                        if !suspended || !s.first_prompt_sessions.contains(&session_id) {
+                            tx.live_only();
+                            return;
+                        }
+                        let Some(m) = s.rail.get(&rail_scope) else { tx.live_only(); return; };
+                        let Some(&(row_y, _)) = m.users.get(&key) else { tx.live_only(); return; };
+                        let base_spacer = m.view_h - FIRST_MESSAGE_GAP - (m.content_y + m.content_h - m.first_spacer - row_y);
+                        if base_spacer > 0.0 { tx.live_only(); return; }
+                        // The reply outgrew the viewport while suspended: drop the anchor and
+                        // spacer. At the end, follow the bottom; scrolled away, keep the offset.
+                        let at_end = s.timeline_scrolls.borrow().sessions.get(&session_id).is_some_and(|p| p.follow);
+                        s.first_prompt_sessions.remove(&session_id);
+                        s.prompt_anchors.remove(&session_id);
+                        if let Some(m) = s.rail.get_mut(&rail_scope) {
+                            m.first_hold = None;
+                            m.first_animation = None;
+                            m.first_motion = None;
+                            m.first_follow = at_end;
+                        }
+                    });
+                }
+                c = c.child(spacer_el);
+            }
             c
         }
     };
@@ -1827,7 +1979,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
     });
     let claims_blank_clicks = peer.is_none();
     // While a first prompt is anchored, the viewport holds its offset instead of following the
-    // bottom: a hand scroll or the reply outgrowing the viewport releases the anchor for good.
+    // bottom: a hand scroll suspends the anchor, and the reply outgrowing the viewport releases it.
     let waiting_first = peer.is_none() && view.is_some_and(|v| s.first_prompt_sessions.contains(&v.session_id));
     let hold_session = view.filter(|_| peer.is_none()).map(|v| v.session_id.clone());
     let observed = s.timeline_scrolls.clone();
@@ -1871,7 +2023,9 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 if let Some(id) = &layout_session {
                     let saved = s.timeline_scrolls.borrow_mut().show(&scope, id);
                     if let Some(saved) = saved {
-                        if s.first_prompt_sessions.contains(id) {
+                        if s.first_prompt_sessions.contains(id)
+                            && !s.prompt_anchors.get(id).is_some_and(|a| a.suspended)
+                        {
                             s.timeline_scrolls.borrow_mut().forget_restoring(&scope);
                         } else {
                             let view_h = s.rail.get(&scope).map_or(0.0, |m| m.view_h);
@@ -1904,9 +2058,27 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 let mut released = false;
                 if let Some(sid) = &hold_session {
                     let manual = s.timeline_scrolls.borrow_mut().take_manual(&scope);
+                    let anchored = s.first_prompt_sessions.contains(sid);
+                    let suspended = s.prompt_anchors.get(sid).is_some_and(|a| a.suspended);
                     let holding = m.first_hold.as_ref().is_some_and(|(id, _)| id == sid);
-                    if !holding
-                        && s.first_prompt_sessions.contains(sid)
+                    if manual && anchored {
+                        // A hand scroll suspends the anchor: keep the base spacer and the reader's
+                        // offset; returning to the end re-arms the hold after the gesture settles.
+                        let held = m.first_hold.as_ref().filter(|(id, _)| id == sid).map(|(_, a)| *a);
+                        let anchor = held
+                            .or_else(|| s.prompt_anchors.get(sid).and_then(|a| a.hold))
+                            .unwrap_or_else(|| (h - m.view_h).max(0.0));
+                        let a = s.prompt_anchors.entry(sid.clone()).or_default();
+                        a.eased = true;
+                        a.suspended = true;
+                        a.hold = Some(anchor);
+                        m.first_hold = None;
+                        m.first_animation = None;
+                        m.first_motion = None;
+                        released = true;
+                    } else if !holding
+                        && anchored
+                        && !suspended
                         && s.prompt_anchors.get(sid).is_some_and(|a| a.eased)
                         && first_spacer > 0.0
                     {
@@ -1920,22 +2092,15 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                         // The reply reaching the viewport's bottom ends the hold; the spacer goes
                         // with it and normal bottom following takes over.
                         let natural = h - first_spacer;
-                        if manual || natural > anchor + m.view_h + 0.5 {
+                        if natural > anchor + m.view_h + 0.5 {
                             s.first_prompt_sessions.remove(sid);
                             s.prompt_anchors.remove(sid);
                             m.first_hold = None;
                             m.first_animation = None;
                             m.first_motion = None;
-                            m.first_follow = !manual;
+                            m.first_follow = true;
                             released = true;
                         }
-                    } else if manual && s.first_prompt_sessions.contains(sid) {
-                        // A hand scroll during the eased opening wins: release the anchor now.
-                        s.first_prompt_sessions.remove(sid);
-                        s.prompt_anchors.remove(sid);
-                        m.first_animation = None;
-                        m.first_motion = None;
-                        released = true;
                     }
                 }
                 if (first_spacer > 0.0 || h > m.view_h) && m.first_animation.as_ref().is_some_and(|(_, done)| !done) {
@@ -2513,7 +2678,7 @@ pub(crate) struct LineCheckout {
     pub(crate) worktree: Option<String>,
     /// The branch Core's worktree listing gives it, `None` outside a listed checkout.
     pub(crate) branch: Option<String>,
-    /// Source Control describes this checkout, so its status, counts and actions apply to the line.
+    /// Source Control describes this checkout, so its status applies to the line.
     pub(crate) shown: bool,
 }
 
@@ -2547,19 +2712,16 @@ pub(crate) fn line_checkout(s: &State, id: Option<&str>) -> Option<LineCheckout>
 
 /// The location line's branch button: the branch picker for the checkout that line shows. Source Control
 /// is pointed at it first when it describes another one, and the picker opens once that has loaded.
-pub(crate) fn switch_line_branch(s: &mut State, tx: &mut Tx) { press_line(s, tx, "switch") }
-
-/// A press on the location line's `switch`, `sync` or `push`, on the checkout that line shows.
-pub(crate) fn press_line(s: &mut State, tx: &mut Tx, action: &'static str) {
+pub(crate) fn switch_line_branch(s: &mut State, tx: &mut Tx) {
     let Some(line) = line_checkout(s, s.model.selected()) else { return };
     if line.shown {
-        if action == "switch" { crate::commands::run(s, "git.switch", tx); } else { crate::git_actions::confirm_action(s, action, None); }
+        crate::commands::run(s, "git.switch", tx);
         return;
     }
     if s.scm.project != s.project { crate::scm::load(s); }
     crate::scm::select_worktree(s, line.worktree);
     s.scm.branches.clear();
-    s.scm.line_press = Some(action);
+    s.scm.line_switch = true;
 }
 
 struct FooterItems {
@@ -2567,20 +2729,15 @@ struct FooterItems {
     name: String,
     branch: Option<String>,
     detached: bool,
-    upstream_label: f32,
-    sync: f32,
     worktree: bool,
     chips: [f32; 2],
     timer: [String; 2],
-    meter: f32,
 }
 
 struct FooterFit {
     head: String,
     name: String,
     branch: Option<String>,
-    upstream_label: bool,
-    sync: bool,
     chips: crate::resources_ui::Chips,
     timer: String,
     left_w: f32,
@@ -2589,25 +2746,21 @@ struct FooterFit {
 }
 
 /// Items give way whole or shortened to a readable length, never to a fragment, in this order: the path
-/// down to its last folder, the upstream label, the counts, the branch down to 8 characters, the branch,
-/// the subagent noun. The last folder, the worktree icon, a running timer and the meter always stay.
+/// down to its last folder, the branch down to 8 characters, the branch, the subagent noun. The last folder, the worktree icon and a running timer always stay.
 fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
     use crate::resources_ui::Chips;
     let mut fit = FooterFit {
         head: items.head.clone(), name: items.name.clone(), branch: items.branch.clone(),
-        upstream_label: true, sync: true, chips: Chips::Full, timer: items.timer[0].clone(),
+        chips: Chips::Full, timer: items.timer[0].clone(),
         left_w: 0.0, chips_w: 0.0, right_w: 0.0,
     };
     let fits = |fit: &mut FooterFit| {
-        let mut git = Vec::new();
-        if let Some(branch) = &fit.branch { git.push(16.0 + base_width(branch) + if items.detached { meta_width("detached") } else { 0.0 }); }
-        if fit.upstream_label && items.upstream_label > 0.0 { git.push(items.upstream_label); }
-        if fit.sync && items.sync > 0.0 { git.push(items.sync); }
+        let branch_w = fit.branch.as_ref().map_or(0.0, |b| 6.0 + 16.0 + mono_width(b) + if items.detached { meta_width("detached") } else { 0.0 });
         fit.left_w = mono_width(&fit.head) + mono_width(&fit.name)
             + if items.worktree { 28.0 } else { 0.0 }
-            + if git.is_empty() { 0.0 } else { 6.0 + git.iter().sum::<f32>() + 4.0 * (git.len() - 1) as f32 };
+            + branch_w;
         fit.chips_w = match fit.chips { Chips::Full => items.chips[0], Chips::Short => items.chips[1], Chips::Hidden => 0.0 };
-        fit.right_w = mono_width(&fit.timer) + items.meter;
+        fit.right_w = mono_width(&fit.timer);
         fit.left_w + fit.chips_w + fit.right_w <= room
     };
     if fits(&mut fit) { return fit; }
@@ -2617,10 +2770,6 @@ fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
         if fits(&mut fit) { return fit; }
     }
     fit.head.clear();
-    if fits(&mut fit) { return fit; }
-    fit.upstream_label = false;
-    if fits(&mut fit) { return fit; }
-    fit.sync = false;
     if fits(&mut fit) { return fit; }
     if let Some(branch) = &items.branch {
         let chars: Vec<char> = branch.chars().collect();
@@ -2639,8 +2788,7 @@ fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
         fit.name = elide_end(&items.name, k);
         if fits(&mut fit) { return fit; }
     }
-    // Narrower than the order above provides for: without the chips the folder gets what the timer and
-    // meter leave.
+    // Narrower than the order above provides for: without the chips the folder gets what the timer leaves.
     fit.chips = Chips::Hidden;
     for k in (9..=items.name.chars().count()).rev() {
         fit.name = elide_end(&items.name, k);
@@ -3510,7 +3658,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         .on_input_paste(crate::compose::on_paste)
         .build(composer_kit(dark)).key("composer").w_full().pr(12.0);
 
-    // Agent · model (with its provider) · effort, then context use, mic and send/stop.
+    // Agent · model (with its provider) · effort, then mic and send/stop.
     let (agent, model_ref, effort) = pickers::current(s);
     let content_inset = crate::compose::composer_text_inset(false);
     let picker_pad = crate::metrics::SPACE_1;
@@ -3702,7 +3850,19 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     let mut text_slot = col().w_full().child(area);
     if let Some(field) = field { text_slot = text_slot.child(field); }
     if let Some(status) = status { text_slot = text_slot.child(status); }
-    card = card.child(content.child(text_slot)).child(el().h(10.0)).child(controls);
+    if !s.is_phone() && offers_continue(s, id) {
+        usage_meter = Some(keyed(el().key("continue").h(22.0).px(4.0).center_y().role("button").label("Continue")
+            .radius(3.0).hover_fill(t.hover)
+            .child(text("Continue").font(META).color(t.text))
+            .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.continue", tx)), false));
+    }
+    // The context meter sits right above the send control, on the draft's last line and ending at the
+    // control's right edge. The draft wraps before it.
+    let mut text_row = row().w_full().items_end().child(text_slot.grow(1.0).shrink().min_w(0.0));
+    if let Some(meter) = usage_meter {
+        text_row = text_row.child(row().key("usage-slot").min_w(30.0).h(24.0).justify_end().center_y().child(meter));
+    }
+    card = card.child(content.child(text_row)).child(el().h(10.0)).child(controls);
     if let Some(send_row) = send_row { card = card.child(send_row); }
     #[cfg(not(target_arch = "wasm32"))]
     { card = card.on_drop_files(|s: &mut State, files: &[std::path::PathBuf], _| crate::compose::drop_files(s, files)); }
@@ -3734,51 +3894,29 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         timer = [working_status(since, speed, s.now), short];
     }
     let linked = app::linked_worktree(s);
-    // Status, counts and actions are Source Control's, and only for the checkout this line names.
+    // Source Control's status names the branch only for the checkout this line shows.
     let checkout = (!manager).then(|| line_checkout(s, id)).flatten();
     let git = checkout.as_ref().filter(|c| c.shown).and_then(|_| s.scm.status.as_ref());
     let other = checkout.as_ref().filter(|c| !c.shown).and_then(|c| s.line_git.status_for(s.project.as_deref()?, &c.worktree));
-    let ok = git.and_then(|r| r.as_ref().ok()).or_else(|| other.map(|o| &o.status));
-    let has_push = other.map_or_else(|| s.scm.push_upstream.is_some(), |o| o.push_upstream);
+    let ok = git.and_then(|r| r.as_ref().ok()).or(other);
     let branch = match (ok, git) {
         (Some(st), _) => Some(crate::scm::branch_label(st)),
         (None, Some(Err(_))) => None,
         _ => checkout.and_then(|c| c.branch),
     };
     let line_gap = if tight { 4.0 } else { 8.0 };
-    let resume = !s.is_phone() && offers_continue(s, id);
-    if resume {
-        usage_meter = Some(keyed(el().key("continue").h(22.0).px(4.0).center_y().role("button").label("Continue")
-            .radius(3.0).hover_fill(t.hover)
-            .child(text("Continue").font(META).color(t.text))
-            .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.continue", tx)), false));
-    }
-    let meter_w = match usage {
-        _ if s.is_phone() => 0.0,
-        _ if resume && tight => 12.0 + meta_width("Continue"),
-        Some((used, window, exact)) if tight => 4.0 + meta_width(&crate::composer_usage::meter_label(used, window, exact)),
-        None if tight => 0.0,
-        // The slot is held while empty, so the timer beside it never moves.
-        // Wide enough for a token count with an unknown window, so no readout resizes it.
-        _ => 8.0 + USAGE_SLOT_W,
-    };
     use crate::resources_ui::{Chips, chips_width};
     let items = FooterItems {
         head,
         name: elide_end(&name, 24),
         branch,
         detached: ok.is_some_and(|st| st.head.detached),
-        upstream_label: ok.filter(|st| st.upstream.is_none() && !has_push).map_or(0.0, |_| 16.0 + meta_width("No upstream")),
-        sync: ok.map_or(0.0, |st| if st.upstream.is_some() { 16.0 + meta_width(&format!("↓{} ↑{}", st.behind.unwrap_or(0), st.ahead.unwrap_or(0))) }
-            else if has_push { 16.0 + meta_width("Publish") } else { 0.0 }),
         worktree: linked,
         chips: [chips_width(s, Chips::Full, tight), chips_width(s, Chips::Short, tight)],
         timer,
-        meter: meter_w,
     };
     let room = width - content_inset - 21.0 - 2.0 * line_gap;
     let fit = fit_footer(room, &items);
-    // No zero minimum: the meter's slot is never squeezed out from under the readout.
     // Equal grown sides keep the chips on the row's middle; a side that needs more than half takes it.
     let half = (room - fit.chips_w) / 2.0;
     let mut status = row().shrink().center_y().justify_end().key("location-status");
@@ -3797,22 +3935,13 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
             .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.worktree_info", tx)));
     }
     place_row = place_row.child(path);
-    if ok.is_some() {
-        let fit = crate::scm::BranchFit { other, branch: fit.branch, upstream_label: fit.upstream_label, sync: fit.sync };
-        place_row = place_row.child(crate::scm::branch_sync_controls(s, overlay.as_ref().map(|(k, _)| *k), t, Some(&fit)));
-    } else if let Some(shown) = fit.branch {
-        place_row = place_row.child(row().shrink().min_w(0.0).child(crate::scm::line_branch_button(s, t, shown, items.branch.as_deref().unwrap_or_default(), false)));
+    if let Some(shown) = fit.branch {
+        place_row = place_row.child(row().shrink().min_w(0.0).child(crate::scm::line_branch_button(s, t, shown, items.branch.as_deref().unwrap_or_default(), items.detached)));
     }
     let indicators = match overlay {
         Some((k, layer)) => crate::resources_ui::indicators_with(s, k, t, layer, fit.chips, tight),
         None => crate::resources_ui::indicators(s, t, fit.chips, tight),
     };
-    // The percentage ends where the context rule under it ends.
-    let mut meter_slot = row().key("usage-slot").justify_end().center_y();
-    meter_slot = if tight { meter_slot.ml(4.0) } else { meter_slot.w(USAGE_SLOT_W).ml(8.0) };
-    if let Some(meter) = usage_meter { meter_slot = meter_slot.child(meter); }
-    // Inside the right half, so the chips stay on the row's middle.
-    let status = status.child(meter_slot);
     let line = row().w_full().h(22.0).pl(content_inset).pr(21.0).gap(line_gap).center_y()
         .child(place_row)
         .child(indicators)
@@ -4624,25 +4753,25 @@ mod tests {
         };
         let main = |label: &str| Some(format!("Switch branch: {label}"));
         let (checkout, row, label) = line(Some("/tmp/r"), None, json!("main"), true);
-        assert_eq!((checkout.worktree, row, label), (None, vec!["place-name", "branch-name", "git-sync"], main("main")));
+        assert_eq!((checkout.worktree, row, label), (None, vec!["place-name", "branch-name"], main("main")));
         // A linked worktree while Source Control shows the main checkout: its branch, none of the other's data.
         let (checkout, row, label) = line(Some("/tmp/r/.wt/f"), None, json!("main"), true);
         assert!(!checkout.shown);
         assert_eq!(checkout.worktree.as_deref(), Some("/tmp/r/.wt/f"), "what a press selects");
         assert_eq!((row, label), (vec!["place-worktree", "place-name", "branch-name"], main("feat")));
         let (_, row, _) = line(Some("/tmp/r/.wt/f"), Some("/tmp/r/.wt/f"), json!("main"), true);
-        assert_eq!(row, ["place-worktree", "place-name", "branch-name", "git-sync"]);
+        assert_eq!(row, ["place-worktree", "place-name", "branch-name"]);
         // Source Control on a worktree, the session in the main checkout.
         let (checkout, row, _) = line(Some("/tmp/r"), Some("/tmp/r/.wt/f"), json!("main"), true);
         assert_eq!((checkout.shown, checkout.worktree, row), (false, None, vec!["place-name", "branch-name"]));
         let (_, row, _) = line(Some("/tmp/r"), None, json!("main"), false);
-        assert_eq!(row, ["place-name", "branch-name", "git-sync"], "No upstream");
+        assert_eq!(row, ["place-name", "branch-name"], "No upstream");
         let (_, _, label) = line(Some("/tmp/r"), None, json!("detached"), false);
         assert_eq!(label, main("0123456"));
         let (_, row, _) = line(Some("/tmp/r"), None, Value::Null, false);
         assert_eq!(row, ["place-name"], "not a repository");
         let (_, row, _) = line(None, None, json!("main"), true);
-        assert_eq!(row, ["place-name", "branch-name", "git-sync"], "a draft");
+        assert_eq!(row, ["place-name", "branch-name"], "a draft");
     }
 
     const LONG_BRANCH: &str = "feature/a-sixty-character-branch-name-for-footer-overlap-xx";
@@ -4710,8 +4839,8 @@ mod tests {
     #[test]
     fn a_shortened_folder_keeps_its_start_and_takes_the_room_the_timer_leaves() {
         let items = FooterItems { head: "/a/".into(), name: "repo-feature".into(), branch: None, detached: false,
-            upstream_label: 0.0, sync: 0.0, worktree: true, chips: [100.0, 40.0], timer: ["5.3s".into(), "5.3s".into()], meter: 52.0 };
-        let fixed = 28.0 + mono_width("5.3s") + 52.0;
+            worktree: true, chips: [100.0, 40.0], timer: ["5.3s".into(), "5.3s".into()] };
+        let fixed = 28.0 + mono_width("5.3s");
         for (room, want) in [(fixed + mono_width("repo-feature"), "repo-feature"), (fixed + mono_width("repo-feat…"), "repo-feat…"), (100.0, "repo-fea…")] {
             assert_eq!(fit_footer(room, &items).name, want, "{room}");
         }
@@ -4725,7 +4854,7 @@ mod tests {
                     let case = format!("{window} busy={busy} subagents={subagents}");
                     let rt = footer_at(width, busy, subagents, LONG_BRANCH);
                     let nodes = rt.elements();
-                    let texts: Vec<(&str, String, [f32; 4])> = ["place-head", "place-name", "branch-name", "git-sync", "location-subagents-text", "working", "usage"].iter()
+                    let texts: Vec<(&str, String, [f32; 4])> = ["place-head", "place-name", "branch-name", "location-subagents-text", "working", "usage"].iter()
                         .filter_map(|key| {
                             let at = nodes.iter().position(|e| e.key.as_deref() == Some(*key))?;
                             // A control's text is its first text descendant.
@@ -4733,9 +4862,10 @@ mod tests {
                             Some((*key, e.text.clone().unwrap(), e.rect))
                         }).collect();
                     let get = |key: &str| texts.iter().find(|x| x.0 == key).map(|x| x.1.as_str());
-                    assert_apart(texts.iter().map(|x| (x.0.to_owned(), x.2)).collect(), width, &case);
+                    // The usage readout sits in the card, above the send control.
+                    assert_apart(texts.iter().filter(|x| x.0 != "usage").map(|x| (x.0.to_owned(), x.2)).collect(), width, &case);
                     for (key, value, rect) in &texts {
-                        let font = match *key { "branch-name" => BASE, "git-sync" | "usage" => META, _ => MONO };
+                        let font = match *key { "usage" => META, _ => MONO };
                         assert!(rect[2] + 0.5 >= natural_width(value, font), "{case}: {key} {value:?} is cut: {rect:?}");
                         assert!(!value.contains("//"), "{case}: {value:?}");
                         if let Some((kept, _)) = value.split_once('…') {
@@ -4746,13 +4876,12 @@ mod tests {
                     assert!(name == "the-last-folder" || name.chars().count() >= 9, "{case}: {name}");
                     assert!(get("usage") == Some("1.2M tok"), "{case}");
                     assert_eq!(get("working").is_some_and(|w| w.contains("15m")), busy, "{case}: {:?}", get("working"));
-                    assert!(get("git-sync").is_none_or(|v| v == "No upstream"), "{case}");
                     if window == 1440 { assert!(name == "the-last-folder" && get("branch-name").is_some_and(|b| b.chars().count() > 50), "{case}"); }
                     if window > 600 {
                         assert_eq!(name, "the-last-folder", "{case}");
                         if subagents { assert!(get("location-subagents-text").is_some(), "{case}"); }
                     }
-                    if window == 600 { assert_eq!((get("branch-name"), get("git-sync")), (None, None), "{case}"); }
+                    if window == 600 { assert_eq!(get("branch-name"), None, "{case}"); }
                 }
             }
         }
@@ -4825,9 +4954,9 @@ mod tests {
         };
         let branch = format!("Switch branch: {LONG_BRANCH}");
         let order = |send: bool| {
-            let mut want = vec!["Message", "Change agent", "Change model", "Reasoning effort", "Dictate into composer"];
+            let mut want = vec!["Message", "1.2M tok", "Change agent", "Change model", "Reasoning effort", "Dictate into composer"];
             if send { want.push("Send"); }
-            want.extend([branch.as_str(), "0/1 subagent", "1.2M tok"]);
+            want.extend([branch.as_str(), "0/1 subagent"]);
             want.iter().map(|x| x.to_string()).collect::<Vec<_>>()
         };
         let cycle = |mut seen: Vec<String>| {
@@ -5846,11 +5975,29 @@ mod first_prompt_scroll_tests {
     }
 
     fn assert_first_message_at_top(rt: &rune::Runtime<State>) {
+        assert_anchor_at_top(rt, "u1");
+    }
+
+    fn assert_anchor_at_top(rt: &rune::Runtime<State>, key: &str) {
         let view = timeline_e(rt).rect;
         let m = &rt.state.rail["timeline"];
-        let (y, h) = m.users["u1"];
-        assert!((y - (view[1] + FIRST_MESSAGE_GAP)).abs() < 1.5, "first message at {y}, viewport top {}: {:?}", view[1], m);
+        let (y, h) = m.users[key];
+        assert!((y - (view[1] + FIRST_MESSAGE_GAP)).abs() < 1.5, "anchor {key} at {y}, viewport top {}: {:?}", view[1], m);
         assert!(h > 0.0);
+    }
+
+    fn wheel_by(rt: &mut rune::Runtime<State>, dy: f32) {
+        let view = timeline_e(rt).rect;
+        rt.wheel(view[0] + view[2] / 2.0, view[1] + view[3] / 2.0, dy);
+    }
+
+    fn settle_scroll(rt: &mut rune::Runtime<State>) {
+        rt.update(|s, _| {
+            assert!(s.scroll_settle.contains_key("timeline"), "a scroll gesture is active");
+            s.scroll_settle.insert("timeline".into(), 0.0);
+        });
+        rt.update(|s, tx| { app::poll(s, 5.0, tx); });
+        rt.frame(0.05);
     }
 
     #[test]
@@ -5910,18 +6057,327 @@ mod first_prompt_scroll_tests {
     }
 
     #[test]
-    fn a_hand_scroll_releases_the_first_prompt_anchor() {
+    fn a_hand_scroll_suspends_the_anchor_and_returning_to_the_end_restores_it() {
         let mut rt = start();
         open_first_prompt(&mut rt);
         let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("held");
         let view = timeline_e(&rt).rect;
-        rt.wheel(view[0] + view[2] / 2.0, view[1] + view[3] / 2.0, -300.0);
+        let held_spacer = spacer(&rt).expect("anchored spacer").rect[3];
+        wheel_by(&mut rt, 300.0);
         for _ in 0..4 { rt.frame(0.05); }
-        assert!(!rt.state.first_prompt_sessions.contains("s"), "a hand scroll releases the anchor");
-        assert!(spacer(&rt).is_none(), "the spacer is removed with the anchor");
+        let scrolled = rt.state.rail["timeline"].offset();
+        assert!(scrolled < held - 1.0, "reader scrolled up: {scrolled} vs held {held}");
+        assert!(rt.state.first_prompt_sessions.contains("s"), "the anchor survives a hand scroll");
+        assert!(rt.state.prompt_anchors["s"].suspended, "the anchor is suspended");
+        assert!(rt.state.rail["timeline"].first_hold.is_none(), "the hold lets go while suspended");
+        let base = spacer(&rt).expect("the spacer stays mounted").rect[3];
+        assert!(
+            (base - (held_spacer - view[3])).abs() < 1.5,
+            "the extra room is gone while suspended: {base} vs {}",
+            held_spacer - view[3]
+        );
+        for _ in 0..8 { rt.frame(0.05); }
+        assert!(
+            (rt.state.rail["timeline"].offset() - scrolled).abs() < 0.5,
+            "the reader is not yanked back: {} vs {scrolled}",
+            rt.state.rail["timeline"].offset()
+        );
+
+        wheel_by(&mut rt, -5000.0);
+        for _ in 0..8 { rt.frame(0.05); }
         let m = &rt.state.rail["timeline"];
-        assert!(m.offset() < held - 1.0, "the reader's scroll stands: {m:?}");
-        assert!(m.first_hold.is_none());
+        assert!((m.offset() - held).abs() < 1.0, "returned to the anchored offset: {} vs {held}", m.offset());
+        assert_first_message_at_top(&rt);
+        assert!(
+            (m.content_h - m.view_h - held).abs() < 1.0,
+            "no blank room beyond the anchor while suspended: {m:?}"
+        );
+
+        settle_scroll(&mut rt);
+        assert!(rt.state.rail["timeline"].first_hold.is_some(), "the hold is re-armed after settle");
+        assert!(!rt.state.prompt_anchors["s"].suspended, "suspension is cleared");
+        assert!(
+            (rt.state.rail["timeline"].offset() - held).abs() < 1.0,
+            "still at the anchor after re-arming: {} vs {held}",
+            rt.state.rail["timeline"].offset()
+        );
+        assert_first_message_at_top(&rt);
+    }
+
+    #[test]
+    fn streaming_growth_while_suspended_does_not_move_a_scrolled_up_reader() {
+        let mut rt = start();
+        open_first_prompt(&mut rt);
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("held");
+        wheel_by(&mut rt, 300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        let scrolled = rt.state.rail["timeline"].offset();
+        assert!(scrolled < held - 1.0);
+        assert!(rt.state.prompt_anchors["s"].suspended);
+
+        rt.update(|s, _| {
+            let mut v = s.model.view.take().unwrap();
+            v.messages.push(crate::model::message_of(&json!({"id": "more", "seq": 5, "role": "assistant",
+                "parts": [{"type": "text", "text": "streaming output\n".repeat(4)}]})));
+            s.model.view = Some(v);
+            s.model.bump();
+        });
+        for _ in 0..8 { rt.frame(0.05); }
+        assert!(
+            (rt.state.rail["timeline"].offset() - scrolled).abs() < 0.5,
+            "streaming growth that still fits does not move the reader: {} vs {scrolled}",
+            rt.state.rail["timeline"].offset()
+        );
+        assert!(rt.state.first_prompt_sessions.contains("s"), "the anchor stays");
+        assert!(rt.state.prompt_anchors["s"].suspended, "still suspended");
+        assert!(spacer(&rt).is_some());
+
+        wheel_by(&mut rt, -5000.0);
+        for _ in 0..8 { rt.frame(0.05); }
+        assert!(
+            (rt.state.rail["timeline"].offset() - held).abs() < 1.0,
+            "returning lands on the anchor: {} vs {held}",
+            rt.state.rail["timeline"].offset()
+        );
+        assert_first_message_at_top(&rt);
+        settle_scroll(&mut rt);
+        assert!(rt.state.rail["timeline"].first_hold.is_some(), "hold re-armed");
+        assert_first_message_at_top(&rt);
+    }
+
+    #[test]
+    fn suspended_anchor_releases_when_the_reply_outgrows_while_scrolled_away() {
+        let mut rt = start();
+        open_first_prompt(&mut rt);
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("held");
+        wheel_by(&mut rt, 300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        let scrolled = rt.state.rail["timeline"].offset();
+        assert!(scrolled < held - 1.0);
+        assert!(rt.state.prompt_anchors["s"].suspended);
+
+        rt.update(|s, _| {
+            let mut v = s.model.view.take().unwrap();
+            v.messages.push(crate::model::message_of(&json!({"id": "long", "seq": 5, "role": "assistant",
+                "parts": [{"type": "text", "text": "more output\n".repeat(400)}]})));
+            s.model.view = Some(v);
+            s.model.bump();
+        });
+        for _ in 0..10 { rt.frame(0.05); }
+        assert!(!rt.state.first_prompt_sessions.contains("s"), "anchor released");
+        assert!(!rt.state.prompt_anchors.contains_key("s"), "anchor removed");
+        assert!(spacer(&rt).is_none(), "spacer removed with the anchor");
+        let m = &rt.state.rail["timeline"];
+        assert!(
+            (m.offset() - scrolled).abs() < 1.0,
+            "reader's offset kept: {} vs {scrolled}",
+            m.offset()
+        );
+        assert!(
+            !rt.state.timeline_scrolls.borrow().sessions["s"].follow,
+            "reader remains detached: {:?}",
+            rt.state.timeline_scrolls.borrow().sessions["s"]
+        );
+
+        wheel_by(&mut rt, -50000.0);
+        for _ in 0..8 { rt.frame(0.05); }
+        let m = &rt.state.rail["timeline"];
+        assert!(
+            (m.offset() - (m.content_h - m.view_h).max(0.0)).abs() < 1.0,
+            "at the bottom: {m:?}"
+        );
+        assert!(
+            rt.state.timeline_scrolls.borrow().sessions["s"].follow,
+            "scrolling to the end resumes follow: {:?}",
+            rt.state.timeline_scrolls.borrow().sessions["s"]
+        );
+    }
+
+    #[test]
+    fn suspended_anchor_releases_at_the_end_when_the_reply_outgrows() {
+        let mut rt = start();
+        open_first_prompt(&mut rt);
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("held");
+        wheel_by(&mut rt, 300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        wheel_by(&mut rt, -5000.0);
+        for _ in 0..8 { rt.frame(0.05); }
+        assert!((rt.state.rail["timeline"].offset() - held).abs() < 1.0, "back at the end");
+        assert!(rt.state.prompt_anchors["s"].suspended, "still suspended before the settle");
+        assert!(rt.state.timeline_scrolls.borrow().sessions["s"].follow, "following the end");
+
+        rt.update(|s, _| {
+            let mut v = s.model.view.take().unwrap();
+            v.messages.push(crate::model::message_of(&json!({"id": "long", "seq": 5, "role": "assistant",
+                "parts": [{"type": "text", "text": "more output\n".repeat(400)}]})));
+            s.model.view = Some(v);
+            s.model.bump();
+        });
+        for _ in 0..10 { rt.frame(0.05); }
+        let m = &rt.state.rail["timeline"];
+        assert!(!rt.state.first_prompt_sessions.contains("s"), "anchor released");
+        assert!(spacer(&rt).is_none(), "spacer gone");
+        assert!(m.offset() > held + 1.0, "the view follows the bottom: {m:?}");
+        assert!((m.offset() - (m.content_h - m.view_h).max(0.0)).abs() < 1.0, "at the bottom: {m:?}");
+    }
+
+    #[test]
+    fn a_wheel_during_the_eased_opening_suspends_and_returning_restores_the_anchor() {
+        let mut rt = start();
+        rt.update(|s, tx| { app::poll(s, 1.0, tx); });
+        rt.frame(0.1);
+        rt.update(|s, tx| { app::poll(s, 1.4, tx); });
+        rt.frame(0.1);
+        rt.update(|s, tx| { app::poll(s, 1.5, tx); });
+        rt.frame(0.1);
+        assert!(
+            rt.state.rail["timeline"].first_animation.as_ref().is_some_and(|(_, done)| !done),
+            "the opening is still animating"
+        );
+        assert!(rt.state.rail["timeline"].offset() > 0.5, "the opening has moved down the timeline");
+        wheel_by(&mut rt, 300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        assert!(rt.state.first_prompt_sessions.contains("s"), "the anchor survives");
+        assert!(rt.state.prompt_anchors["s"].suspended, "a wheel during the opening suspends the anchor");
+        assert!(rt.state.rail["timeline"].first_animation.is_none(), "the opening stops");
+        let held = rt.state.prompt_anchors["s"].hold.expect("the anchor offset is recorded");
+        let scrolled = rt.state.rail["timeline"].offset();
+        for _ in 0..8 { rt.frame(0.05); }
+        assert!(
+            (rt.state.rail["timeline"].offset() - scrolled).abs() < 0.5,
+            "the interrupted opening does not yank: {} vs {scrolled}",
+            rt.state.rail["timeline"].offset()
+        );
+
+        wheel_by(&mut rt, -5000.0);
+        for _ in 0..8 { rt.frame(0.05); }
+        assert!(
+            (rt.state.rail["timeline"].offset() - held).abs() < 1.0,
+            "lands on the anchor: {} vs {held}",
+            rt.state.rail["timeline"].offset()
+        );
+        assert_first_message_at_top(&rt);
+        settle_scroll(&mut rt);
+        assert!(rt.state.rail["timeline"].first_hold.is_some(), "hold re-armed");
+        assert_first_message_at_top(&rt);
+    }
+
+    #[test]
+    fn jump_to_latest_from_scrolled_up_lands_on_the_anchor() {
+        let mut rt = start();
+        open_first_prompt(&mut rt);
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("held");
+        wheel_by(&mut rt, 300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        assert!(rt.state.prompt_anchors["s"].suspended);
+        assert!(
+            rt.elements().iter().any(|e| e.key.as_deref() == Some("jump-latest")),
+            "the jump-to-latest pill shows while scrolled up"
+        );
+        rt.click("jump-latest");
+        for _ in 0..40 { rt.frame(0.05); }
+        assert!(
+            !rt.elements().iter().any(|e| e.key.as_deref() == Some("jump-latest")),
+            "the pill disappears at the anchor"
+        );
+        assert!(
+            (rt.state.rail["timeline"].offset() - held).abs() < 1.0,
+            "jump to latest lands on the anchor: {} vs {held}",
+            rt.state.rail["timeline"].offset()
+        );
+        assert_first_message_at_top(&rt);
+        settle_scroll(&mut rt);
+        assert!(rt.state.rail["timeline"].first_hold.is_some(), "hold re-armed after the jump");
+        assert!(!rt.state.prompt_anchors["s"].suspended);
+        assert!(
+            rt.elements().iter().all(|e| e.key.as_deref() != Some("jump-latest")),
+            "the pill stays hidden"
+        );
+    }
+
+    #[test]
+    fn switching_sessions_away_and_back_while_suspended_restores_the_reader_offset() {
+        let mut rt = start();
+        open_first_prompt(&mut rt);
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("held");
+        wheel_by(&mut rt, 300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        let scrolled = rt.state.rail["timeline"].offset();
+        assert!(scrolled < held - 1.0);
+        assert!(rt.state.prompt_anchors["s"].suspended);
+        let history = json!({
+            "starting": {"system_prompt": "You are Nexus.", "tools": []},
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "parts": [{"type": "text", "text": "first message"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "parts": [
+                    {"type": "tool_call", "id": "c1", "name": "bash", "arguments": "{\"command\":\"ls\"}"}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "parts": [
+                    {"type": "tool_result", "call_id": "c1", "output": "ok"}
+                ]},
+                {"id": "a2", "seq": 4, "role": "assistant", "parts": [{"type": "text", "text": "Done."}]}
+            ],
+            "turns": []
+        });
+        rt.update(|s, _| {
+            s.model.sessions.insert("other".into(), crate::model::Session { id: "other".into(), ..Default::default() });
+            app::select_session(s, "other".into());
+            s.model.apply_history("other", &json!({"messages": [], "turns": []}));
+            s.layout.focused_mut().tabs = vec![Tab::Session("other".into())];
+        });
+        rt.frame(0.1);
+        rt.update(|s, _| {
+            app::select_session(s, "s".into());
+            s.model.apply_history("s", &history);
+            s.layout.focused_mut().tabs = vec![Tab::Session("s".into())];
+        });
+        rt.frame(0.1);
+        rt.frame(0.1);
+        rt.frame(0.1);
+        let after = rt.state.timeline_scrolls.borrow().sessions["s"];
+        assert!(
+            (after.offset - scrolled).abs() < 1.0 && !after.follow,
+            "reader offset restored, not the anchor: {after:?}, expected {scrolled}, held {held}"
+        );
+        assert!(rt.state.prompt_anchors["s"].suspended, "anchor still suspended");
+        assert!(rt.state.rail["timeline"].first_hold.is_none(), "not re-held while scrolled up");
+        assert!(spacer(&rt).is_some(), "spacer mounted");
+        assert!(
+            rt.state.rail["timeline"].offset() < held - 1.0,
+            "not at the anchored offset: {} vs {held}",
+            rt.state.rail["timeline"].offset()
+        );
+    }
+
+    #[test]
+    fn a_tool_group_grows_and_collapses_without_moving_the_view_after_a_round_trip() {
+        let mut rt = start();
+        open_first_prompt(&mut rt);
+        wheel_by(&mut rt, 300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        wheel_by(&mut rt, -5000.0);
+        for _ in 0..8 { rt.frame(0.05); }
+        settle_scroll(&mut rt);
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("hold re-armed");
+        assert!((rt.state.rail["timeline"].offset() - held).abs() < 1.0);
+        assert_first_message_at_top(&rt);
+
+        let mut clocks = 6.0;
+        let mut offsets: Vec<f32> = Vec::new();
+        for _ in 0..2 {
+            rt.update(|s, _| { s.toggle("group:tool:c1"); });
+            for _ in 0..24 {
+                step(&mut rt, clocks);
+                clocks += 0.02;
+                assert_first_message_at_top(&rt);
+                offsets.push(rt.state.rail["timeline"].offset());
+            }
+        }
+        for offset in &offsets {
+            assert!((offset - held).abs() < 1.0, "offset moved to {offset}, held {held}: {offsets:?}");
+        }
+        assert!(rt.state.first_prompt_sessions.contains("s"), "anchor remains");
+        assert_first_message_at_top(&rt);
     }
 
     fn state_existing(long: bool) -> State {
@@ -5964,6 +6420,146 @@ mod first_prompt_scroll_tests {
             rt.frame(0.05);
         }
         for _ in 0..4 { rt.frame(0.05); }
+    }
+
+    fn state_with_earlier_tool() -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (1200.0, 800.0), || unreachable!(), |_, _| rune::el()));
+        let mut state = State::new(app.handle());
+        state.model.apply_snapshot(&json!({"sessions": [{"id": "s"}]}));
+        state.model.select(Some("s".into()));
+        state.model.apply_history("s", &json!({
+            "messages": [
+                {"id": "u1", "seq": 1, "role": "user", "parts": [{"type": "text", "text": "first message"}]},
+                {"id": "a1", "seq": 2, "role": "assistant", "parts": [
+                    {"type": "tool_call", "id": "c1", "name": "bash", "arguments": "{\"command\":\"ls\"}"}
+                ]},
+                {"id": "t1", "seq": 3, "role": "tool", "parts": [
+                    {"type": "tool_result", "call_id": "c1", "output": "older output line\n".repeat(400)}
+                ]},
+                {"id": "a2", "seq": 4, "role": "assistant", "parts": [{"type": "text", "text": "Earlier answer."}]}
+            ],
+            "turns": []
+        }));
+        state.layout.focused_mut().tabs = vec![Tab::Session("s".into())];
+        state.layout.focused_mut().active = Some(0);
+        state.conn = Conn::Live;
+        state
+    }
+
+    fn start_state(state: State) -> rune::Runtime<State> {
+        let mut rt = rune::Runtime::new(state, view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.1);
+        rt
+    }
+
+    #[test]
+    fn a_suspended_later_anchor_survives_older_messages_prepended_above() {
+        let mut rt = start_existing(false);
+        send_second(&mut rt);
+        settle_anchor(&mut rt);
+        let key = rt.state.prompt_anchors["s"].key.clone();
+        assert_anchor_at_top(&rt, &key);
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("held");
+        wheel_by(&mut rt, 300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        let scrolled = rt.state.rail["timeline"].offset();
+        assert!(scrolled < held - 1.0, "reader scrolled up: {scrolled} vs {held}");
+        assert!(rt.state.prompt_anchors["s"].suspended);
+
+        rt.update(|s, _| {
+            let messages: Vec<_> = (0..40).map(|i| json!({
+                "id": format!("old{i}"), "seq": -(i as i64 + 1),
+                "role": if i % 2 == 0 { "user" } else { "assistant" },
+                "parts": [{"type": "text", "text": format!("older message {i}\n{}", "older line\n".repeat(3))}]
+            })).collect();
+            s.model.prepend_history("s", &json!({"messages": messages, "turns": [], "more": false}));
+            s.model.bump();
+        });
+        for _ in 0..10 { rt.frame(0.05); }
+        assert!(rt.state.first_prompt_sessions.contains("s"), "anchor survives older history above it");
+        assert!(rt.state.prompt_anchors["s"].suspended, "still suspended");
+        assert!(spacer(&rt).is_some(), "spacer stays mounted");
+        assert!((rt.state.rail["timeline"].offset() - scrolled).abs() < 1.0, "reader stays put");
+
+        wheel_by(&mut rt, -100000.0);
+        for _ in 0..10 { rt.frame(0.05); }
+        assert_anchor_at_top(&rt, &key);
+        settle_scroll(&mut rt);
+        assert!(rt.state.rail["timeline"].first_hold.is_some(), "hold re-armed after settle");
+        assert!(!rt.state.prompt_anchors["s"].suspended, "suspension cleared");
+        assert_anchor_at_top(&rt, &key);
+    }
+
+    #[test]
+    fn a_suspended_later_anchor_survives_an_earlier_row_growing_above_it() {
+        let mut rt = start_state(state_with_earlier_tool());
+        send_second(&mut rt);
+        settle_anchor(&mut rt);
+        let key = rt.state.prompt_anchors["s"].key.clone();
+        assert_anchor_at_top(&rt, &key);
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("held");
+        wheel_by(&mut rt, 300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        let scrolled = rt.state.rail["timeline"].offset();
+        assert!(scrolled < held - 1.0, "reader scrolled up: {scrolled} vs {held}");
+        assert!(rt.state.prompt_anchors["s"].suspended);
+
+        rt.update(|s, _| {
+            s.toggle("group:tool:c1");
+            s.open_tools.insert("tool:c1".into());
+            s.toggled.insert("tool:c1:all".into());
+        });
+        let mut clocks = 10.0;
+        for _ in 0..60 {
+            step(&mut rt, clocks);
+            clocks += 0.02;
+        }
+        let m = &rt.state.rail["timeline"];
+        assert!(m.content_h > rt.state.rail["timeline"].view_h * 2.0, "an earlier row grew by more than a viewport: {m:?}");
+        assert!(rt.state.first_prompt_sessions.contains("s"), "anchor survives an earlier row growing");
+        assert!(rt.state.prompt_anchors["s"].suspended, "still suspended");
+        assert!(spacer(&rt).is_some(), "spacer stays mounted");
+        assert!((m.offset() - scrolled).abs() < 1.0, "reader stays put");
+
+        wheel_by(&mut rt, -100000.0);
+        for _ in 0..10 { rt.frame(0.05); }
+        assert_anchor_at_top(&rt, &key);
+        settle_scroll(&mut rt);
+        assert!(rt.state.rail["timeline"].first_hold.is_some(), "hold re-armed after settle");
+        assert!(!rt.state.prompt_anchors["s"].suspended, "suspension cleared");
+        assert_anchor_at_top(&rt, &key);
+    }
+
+    #[test]
+    fn end_and_page_down_return_to_the_anchor_after_a_hand_scroll() {
+        let mut rt = start();
+        open_first_prompt(&mut rt);
+        let held = rt.state.rail["timeline"].first_hold.as_ref().map(|(_, a)| *a).expect("held");
+        rt.update(|_, tx| tx.focus("timeline", false));
+        rt.frame(0.05);
+
+        wheel_by(&mut rt, 300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        assert!(rt.state.prompt_anchors["s"].suspended);
+        rt.key(KeyEvent { key: rune::Key::PageDown, mods: rune::Mods::default() });
+        for _ in 0..6 { rt.frame(0.05); }
+        assert!((rt.state.rail["timeline"].offset() - held).abs() < 1.0, "PageDown returns to the anchor: {} vs {held}", rt.state.rail["timeline"].offset());
+        assert_first_message_at_top(&rt);
+        settle_scroll(&mut rt);
+        assert!(rt.state.rail["timeline"].first_hold.is_some(), "hold re-armed after PageDown");
+        assert!(!rt.state.prompt_anchors["s"].suspended);
+
+        wheel_by(&mut rt, 300.0);
+        for _ in 0..4 { rt.frame(0.05); }
+        assert!(rt.state.prompt_anchors["s"].suspended);
+        rt.key(KeyEvent { key: rune::Key::End, mods: rune::Mods::default() });
+        for _ in 0..6 { rt.frame(0.05); }
+        assert!((rt.state.rail["timeline"].offset() - held).abs() < 1.0, "End returns to the anchor: {} vs {held}", rt.state.rail["timeline"].offset());
+        assert_first_message_at_top(&rt);
+        settle_scroll(&mut rt);
+        assert!(rt.state.rail["timeline"].first_hold.is_some(), "hold re-armed after End");
+        assert!(!rt.state.prompt_anchors["s"].suspended);
     }
 
     #[test]
