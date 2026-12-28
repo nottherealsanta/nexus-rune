@@ -291,8 +291,8 @@ fn a_conversation_keeps_its_place_across_files() {
 fn a_press_shows_on_touch_down_and_lets_go_when_the_finger_scrolls() {
     let mut rt = runtime(false, Page::Sessions);
     let fill = |rt: &Rt| {
-        let i = rt.elements().iter().position(|e| e.key.as_deref() == Some("open")).expect("row");
-        format!("{:?}", rt.core().effective_surface_fill(i))
+        let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("open")).expect("row");
+        format!("{:?}", e.effective_fill)
     };
     let r = rect(&rt, "open").unwrap();
     let at = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
