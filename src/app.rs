@@ -87,10 +87,13 @@ pub struct PromptAnchor {
     pub eased: bool,
     /// The offset held once eased, recomputed from the session's layout.
     pub hold: Option<f32>,
+    /// The reader hand-scrolled away: the anchor stays, the view keeps their offset until they
+    /// return to the end and the gesture settles.
+    pub suspended: bool,
 }
 
 impl PromptAnchor {
-    pub fn new(key: impl Into<String>) -> Self { Self { key: key.into(), eased: false, hold: None } }
+    pub fn new(key: impl Into<String>) -> Self { Self { key: key.into(), eased: false, hold: None, suspended: false } }
 }
 
 /// The shell visibility zen mode replaces, restored exactly when it ends.
@@ -844,10 +847,13 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         let manual_scroll = s.timeline_scrolls.borrow_mut().take_manual("timeline");
         let m = s.rail.get_mut("timeline").expect("checked above");
         if manual_scroll {
-            // A hand scroll during the eased opening wins: it releases the anchor at once.
+            // A hand scroll during the eased opening suspends the anchor where it is.
             if let Some((id, _)) = &m.first_animation {
-                s.first_prompt_sessions.remove(id);
-                s.prompt_anchors.remove(id);
+                let anchor = (m.content_h - m.view_h).max(0.0);
+                let a = s.prompt_anchors.entry(id.clone()).or_default();
+                a.eased = true;
+                a.suspended = true;
+                a.hold = Some(anchor);
             }
             m.first_animation = None;
             m.first_motion = None;
@@ -963,6 +969,23 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     for scope in &settled {
         s.scroll_settle.remove(scope);
         s.scroll_active.remove(scope);
+        if scope == "timeline" {
+            let Some(id) = s.model.selected().map(str::to_owned) else { continue };
+            let follow = s.timeline_scrolls.borrow().sessions.get(&id).is_some_and(|p| p.follow);
+            let suspended = s.prompt_anchors.get(&id).is_some_and(|a| a.suspended);
+            if follow && suspended && s.first_prompt_sessions.contains(&id) {
+                if let Some(m) = s.rail.get_mut("timeline") {
+                    let anchor = (m.content_h - m.view_h).max(0.0);
+                    m.first_hold = Some((id.clone(), anchor));
+                    if let Some(a) = s.prompt_anchors.get_mut(&id) {
+                        a.suspended = false;
+                        a.eased = true;
+                        a.hold = Some(anchor);
+                    }
+                    tx.scroll_to_y("timeline", anchor);
+                }
+            }
+        }
     }
     if !settled.is_empty() {
         // Rail marks and the accessible sticky header follow the gesture's end with one rebuild;

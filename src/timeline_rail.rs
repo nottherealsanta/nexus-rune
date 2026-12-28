@@ -52,7 +52,8 @@ pub struct Measure {
     pub first_animation: Option<(String, bool)>,
     pub first_motion: Option<(f64, f32)>,
     /// While a first prompt is held at the top of the timeline: its session and the offset it
-    /// holds. `None` during the initial eased scroll, after it is released, and for every later prompt.
+    /// holds. `None` during the initial eased scroll, while suspended by a hand scroll, after it is
+    /// released, and for every later prompt.
     pub first_hold: Option<(String, f32)>,
     /// Set when the reply outgrew the viewport and released the anchor: the next layout lands
     /// the viewport on the bottom again and re-arms following it.
