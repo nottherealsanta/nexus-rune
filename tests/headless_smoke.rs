@@ -3261,8 +3261,8 @@ fn continue_sends_one_request_on_a_double_press() {
 #[test]
 fn continue_takes_enter_and_space_and_sends_one_request() {
     for key in ["Enter", " "] {
-        // Six Tabs from the composer reach the footer's Continue; the second press finds it gone.
-        let mut events: Vec<String> = (0..6).map(|i| format!(r#"{{"t":{},"type":"key","name":"Tab"}}"#, 1.2 + f64::from(i) * 0.05)).collect();
+        // One Tab from the draft reaches Continue beside it; the second press finds it gone.
+        let mut events = vec![r#"{"t":1.2,"type":"key","name":"Tab"}"#.to_owned()];
         events.extend([1.6, 1.8].map(|t| format!(r#"{{"t":{t},"type":"key","name":"{key}"}}"#)));
         let r = run_client_at("cut-keys", "1440x900", Some("s1"), Some(&format!("[{}]", events.join(","))), "2.5", fake_core(cut_body));
         assert_eq!(r.log.iter().filter(|l| *l == "POST /api/session/s1/continue").count(), 1, "{key:?}: {:?}", r.log);
@@ -6131,8 +6131,10 @@ fn inside(r: &[f64; 4], e: &serde_json::Value) -> bool {
 fn the_composer_row_orders_agent_model_provider_effort_then_usage_mic_and_send() {
     let r = run_client("composer-row", "1200x800", Some("s1"), None, "3.2");
     let keys = ["agent", "model", "effort", "mic", "send"];
-    // The percentage lives in the footer, under the controls.
-    assert!(rect(&r, "usage")[1] > rect(&r, "send")[1] + rect(&r, "send")[3]);
+    // The percentage sits right above the send button, ending at its right edge.
+    let (usage, send) = (rect(&r, "usage"), rect(&r, "send"));
+    assert!(usage[1] + usage[3] <= send[1], "usage {usage:?} is not above send {send:?}");
+    assert!((usage[0] + usage[2] - send[0] - send[2]).abs() <= 1.0, "usage {usage:?} does not end with send {send:?}");
     let xs: Vec<f64> = keys.iter().map(|k| rect(&r, k)[0]).collect();
     assert!(xs.windows(2).all(|w| w[0] < w[1]), "row order {keys:?} is {xs:?}");
     // The provider is part of the model control, not a separate label.
@@ -6263,6 +6265,17 @@ fn multiline_typing_grows_composer_immediately() {
 }
 
 #[test]
+fn a_long_draft_wraps_before_the_usage_readout_which_stays_right_above_send() {
+    let long = "a long draft that wraps over several lines ".repeat(8);
+    let script = format!(r#"[{{"t":1.2,"type":"tap","key":"composer"}},{{"t":1.4,"type":"type","text":"{long}"}}]"#);
+    let r = run_client("composer-long-draft", "1200x800", Some("s1"), Some(&script), "2.4");
+    let (draft, usage, send) = (rect(&r, "composer"), rect(&r, "usage"), rect(&r, "send"));
+    assert!(draft[3] >= 48.0, "the draft is on one line: {draft:?}");
+    assert!(draft[0] + draft[2] <= usage[0], "the draft {draft:?} runs under the usage {usage:?}");
+    assert!(usage[1] >= draft[1] + draft[3] - 24.0 && usage[1] + usage[3] <= send[1], "usage {usage:?} is not between the last line of {draft:?} and send {send:?}");
+}
+
+#[test]
 fn bundled_fonts_render_prose_and_code_in_both_themes() {
     let typing = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.6,"type":"type","text":"Review the bundled faces"}]"#;
     for light in [false, true] {
@@ -6387,8 +6400,7 @@ fn location_chips_and_working_share_a_centre_and_never_overlap() {
         let card_mid = card[0] + card[2] / 2.0;
         let chips_mid = indicators[0] + indicators[2] / 2.0;
         assert!(width < 1200.0 || (chips_mid - card_mid).abs() <= 1.5, "{name}: chips centre {chips_mid} vs row centre {card_mid}");
-        // The timer ends one gap before the 80 pt usage slot at the row's right edge.
-        let right = card[0] + card[2] - 21.0 - 80.0 - 8.0;
+        let right = card[0] + card[2] - 21.0;
         assert!((working[0] + working[2] - right).abs() <= 1.5, "{name}: timer right {} vs row right {right}", working[0] + working[2]);
     }
 }
@@ -7594,9 +7606,10 @@ fn composer_picker_hover_is_tight_and_does_not_shift_layout() {
     }
     let busy = run_client("busy-composer-light", "1200x800", Some("s1"), None, "2");
     let usage = rect(&busy, "usage");
-    let place = rect(&busy, "place");
+    let draft = rect(&busy, "composer");
     assert!((usage[3] - 16.0).abs() <= 0.5, "usage text height {} differs from the picker text", usage[3]);
-    assert!((usage[1] + usage[3] / 2.0 - (place[1] + place[3] / 2.0)).abs() <= 1.0, "usage is off the footer line: usage {usage:?}, place {place:?}");
+    assert!((usage[1] + usage[3] / 2.0 - (draft[1] + draft[3] / 2.0)).abs() <= 1.0, "usage is off the draft line: usage {usage:?}, draft {draft:?}");
+    assert!(draft[0] + draft[2] <= usage[0], "the draft runs under the usage: usage {usage:?}, draft {draft:?}");
 }
 
 #[test]

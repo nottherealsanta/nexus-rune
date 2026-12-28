@@ -48,7 +48,6 @@ fn sticky_opacity(key: &str) -> rune::Live<f32> {
 }
 const RAIL_W: f32 = 40.0;
 const STRIP_H: f32 = 32.0;
-const USAGE_SLOT_W: f32 = 80.0;
 pub const DEFAULT_LEFT_W: f32 = 272.0;
 pub const DEFAULT_RIGHT_W: f32 = 300.0;
 pub const LEFT_MIN_W: f32 = 200.0;
@@ -2691,7 +2690,6 @@ struct FooterItems {
     worktree: bool,
     chips: [f32; 2],
     timer: [String; 2],
-    meter: f32,
 }
 
 struct FooterFit {
@@ -2706,7 +2704,7 @@ struct FooterFit {
 }
 
 /// Items give way whole or shortened to a readable length, never to a fragment, in this order: the path
-/// down to its last folder, the branch down to 8 characters, the branch, the subagent noun. The last folder, the worktree icon, a running timer and the meter always stay.
+/// down to its last folder, the branch down to 8 characters, the branch, the subagent noun. The last folder, the worktree icon and a running timer always stay.
 fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
     use crate::resources_ui::Chips;
     let mut fit = FooterFit {
@@ -2720,7 +2718,7 @@ fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
             + if items.worktree { 28.0 } else { 0.0 }
             + branch_w;
         fit.chips_w = match fit.chips { Chips::Full => items.chips[0], Chips::Short => items.chips[1], Chips::Hidden => 0.0 };
-        fit.right_w = mono_width(&fit.timer) + items.meter;
+        fit.right_w = mono_width(&fit.timer);
         fit.left_w + fit.chips_w + fit.right_w <= room
     };
     if fits(&mut fit) { return fit; }
@@ -2748,8 +2746,7 @@ fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
         fit.name = elide_end(&items.name, k);
         if fits(&mut fit) { return fit; }
     }
-    // Narrower than the order above provides for: without the chips the folder gets what the timer and
-    // meter leave.
+    // Narrower than the order above provides for: without the chips the folder gets what the timer leaves.
     fit.chips = Chips::Hidden;
     for k in (9..=items.name.chars().count()).rev() {
         fit.name = elide_end(&items.name, k);
@@ -3619,7 +3616,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         .on_input_paste(crate::compose::on_paste)
         .build(composer_kit(dark)).key("composer").w_full().pr(12.0);
 
-    // Agent · model (with its provider) · effort, then context use, mic and send/stop.
+    // Agent · model (with its provider) · effort, then mic and send/stop.
     let (agent, model_ref, effort) = pickers::current(s);
     let content_inset = crate::compose::composer_text_inset(false);
     let picker_pad = crate::metrics::SPACE_1;
@@ -3811,7 +3808,19 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     let mut text_slot = col().w_full().child(area);
     if let Some(field) = field { text_slot = text_slot.child(field); }
     if let Some(status) = status { text_slot = text_slot.child(status); }
-    card = card.child(content.child(text_slot)).child(el().h(10.0)).child(controls);
+    if !s.is_phone() && offers_continue(s, id) {
+        usage_meter = Some(keyed(el().key("continue").h(22.0).px(4.0).center_y().role("button").label("Continue")
+            .radius(3.0).hover_fill(t.hover)
+            .child(text("Continue").font(META).color(t.text))
+            .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.continue", tx)), false));
+    }
+    // The context meter sits right above the send control, on the draft's last line and ending at the
+    // control's right edge. The draft wraps before it.
+    let mut text_row = row().w_full().items_end().child(text_slot.grow(1.0).shrink().min_w(0.0));
+    if let Some(meter) = usage_meter {
+        text_row = text_row.child(row().key("usage-slot").min_w(30.0).h(24.0).justify_end().center_y().child(meter));
+    }
+    card = card.child(content.child(text_row)).child(el().h(10.0)).child(controls);
     if let Some(send_row) = send_row { card = card.child(send_row); }
     #[cfg(not(target_arch = "wasm32"))]
     { card = card.on_drop_files(|s: &mut State, files: &[std::path::PathBuf], _| crate::compose::drop_files(s, files)); }
@@ -3854,22 +3863,6 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         _ => checkout.and_then(|c| c.branch),
     };
     let line_gap = if tight { 4.0 } else { 8.0 };
-    let resume = !s.is_phone() && offers_continue(s, id);
-    if resume {
-        usage_meter = Some(keyed(el().key("continue").h(22.0).px(4.0).center_y().role("button").label("Continue")
-            .radius(3.0).hover_fill(t.hover)
-            .child(text("Continue").font(META).color(t.text))
-            .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "session.continue", tx)), false));
-    }
-    let meter_w = match usage {
-        _ if s.is_phone() => 0.0,
-        _ if resume && tight => 12.0 + meta_width("Continue"),
-        Some((used, window, exact)) if tight => 4.0 + meta_width(&crate::composer_usage::meter_label(used, window, exact)),
-        None if tight => 0.0,
-        // The slot is held while empty, so the timer beside it never moves.
-        // Wide enough for a token count with an unknown window, so no readout resizes it.
-        _ => 8.0 + USAGE_SLOT_W,
-    };
     use crate::resources_ui::{Chips, chips_width};
     let items = FooterItems {
         head,
@@ -3879,11 +3872,9 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         worktree: linked,
         chips: [chips_width(s, Chips::Full, tight), chips_width(s, Chips::Short, tight)],
         timer,
-        meter: meter_w,
     };
     let room = width - content_inset - 21.0 - 2.0 * line_gap;
     let fit = fit_footer(room, &items);
-    // No zero minimum: the meter's slot is never squeezed out from under the readout.
     // Equal grown sides keep the chips on the row's middle; a side that needs more than half takes it.
     let half = (room - fit.chips_w) / 2.0;
     let mut status = row().shrink().center_y().justify_end().key("location-status");
@@ -3909,12 +3900,6 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         Some((k, layer)) => crate::resources_ui::indicators_with(s, k, t, layer, fit.chips, tight),
         None => crate::resources_ui::indicators(s, t, fit.chips, tight),
     };
-    // The percentage ends where the context rule under it ends.
-    let mut meter_slot = row().key("usage-slot").justify_end().center_y();
-    meter_slot = if tight { meter_slot.ml(4.0) } else { meter_slot.w(USAGE_SLOT_W).ml(8.0) };
-    if let Some(meter) = usage_meter { meter_slot = meter_slot.child(meter); }
-    // Inside the right half, so the chips stay on the row's middle.
-    let status = status.child(meter_slot);
     let line = row().w_full().h(22.0).pl(content_inset).pr(21.0).gap(line_gap).center_y()
         .child(place_row)
         .child(indicators)
@@ -4812,8 +4797,8 @@ mod tests {
     #[test]
     fn a_shortened_folder_keeps_its_start_and_takes_the_room_the_timer_leaves() {
         let items = FooterItems { head: "/a/".into(), name: "repo-feature".into(), branch: None, detached: false,
-            worktree: true, chips: [100.0, 40.0], timer: ["5.3s".into(), "5.3s".into()], meter: 52.0 };
-        let fixed = 28.0 + mono_width("5.3s") + 52.0;
+            worktree: true, chips: [100.0, 40.0], timer: ["5.3s".into(), "5.3s".into()] };
+        let fixed = 28.0 + mono_width("5.3s");
         for (room, want) in [(fixed + mono_width("repo-feature"), "repo-feature"), (fixed + mono_width("repo-feat…"), "repo-feat…"), (100.0, "repo-fea…")] {
             assert_eq!(fit_footer(room, &items).name, want, "{room}");
         }
@@ -4835,7 +4820,8 @@ mod tests {
                             Some((*key, e.text.clone().unwrap(), e.rect))
                         }).collect();
                     let get = |key: &str| texts.iter().find(|x| x.0 == key).map(|x| x.1.as_str());
-                    assert_apart(texts.iter().map(|x| (x.0.to_owned(), x.2)).collect(), width, &case);
+                    // The usage readout sits in the card, above the send control.
+                    assert_apart(texts.iter().filter(|x| x.0 != "usage").map(|x| (x.0.to_owned(), x.2)).collect(), width, &case);
                     for (key, value, rect) in &texts {
                         let font = match *key { "usage" => META, _ => MONO };
                         assert!(rect[2] + 0.5 >= natural_width(value, font), "{case}: {key} {value:?} is cut: {rect:?}");
@@ -4926,9 +4912,9 @@ mod tests {
         };
         let branch = format!("Switch branch: {LONG_BRANCH}");
         let order = |send: bool| {
-            let mut want = vec!["Message", "Change agent", "Change model", "Reasoning effort", "Dictate into composer"];
+            let mut want = vec!["Message", "1.2M tok", "Change agent", "Change model", "Reasoning effort", "Dictate into composer"];
             if send { want.push("Send"); }
-            want.extend([branch.as_str(), "0/1 subagent", "1.2M tok"]);
+            want.extend([branch.as_str(), "0/1 subagent"]);
             want.iter().map(|x| x.to_string()).collect::<Vec<_>>()
         };
         let cycle = |mut seen: Vec<String>| {
