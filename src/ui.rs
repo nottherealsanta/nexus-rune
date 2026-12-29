@@ -6000,7 +6000,10 @@ mod first_prompt_scroll_tests {
             assert!(s.scroll_settle.contains_key("timeline"), "a scroll gesture is active");
             s.scroll_settle.insert("timeline".into(), 0.0);
         });
-        rt.update(|s, tx| { app::poll(s, 5.0, tx); });
+        // Advance past the current frame clock instead of rewinding it: a backward clock flips the
+        // pending-turn strip's 10 s threshold and resizes the timeline in the same frame.
+        let clock = rt.state.frame_clock + 0.05;
+        rt.update(|s, tx| { app::poll(s, clock, tx); });
         rt.frame(0.05);
     }
 
