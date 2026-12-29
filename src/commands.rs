@@ -361,6 +361,8 @@ fn passage_to_hold(elements: &[rune::ElementInfo]) -> Option<String> {
 pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
     if let Some(c) = by_id(id) {
         if let Err(why) = availability(s, c) {
+            // Nothing unread is already the wanted result; a notice here would itself become an unread notification.
+            if id == "notifications.mark_all_read" { return; }
             if id != "timeline.quote_selection" || crate::quote_selection::has_selection(s) {
                 s.notice = Some(format!("{}: {why}", c.title));
             }
@@ -1617,6 +1619,16 @@ mod tests {
         for id in IMPLEMENTED { assert!(by_id(id).is_some(), "{id} is not in the manifest"); }
         assert_eq!(key_label("cmd+shift+k"), "⌘⇧K");
         assert_eq!(ui_text("git.summary.one", &[("files", "1".into()), ("added", "2".into()), ("removed", "3".into())]), "1 file changed · +2 −3");
+    }
+
+    #[test]
+    fn marking_all_read_with_nothing_unread_adds_no_notification() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        let mut tx = Tx::default();
+        run(&mut s, "notifications.mark_all_read", &mut tx);
+        assert!(s.notice.is_none());
+        assert!(s.alerts.history.is_empty());
     }
 
     #[test]

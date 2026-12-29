@@ -589,9 +589,8 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
             .child(text("◆").font(BASE).color(t.accent))
             .child(text("waiting for you").font(BASE).color(t.accent).truncate()));
     }
-    // Core's attention has the same waits and more, so its dot stands in for the notice.
+    // Core's attention has the same waits and more, shown in the session list and Needs me; no header notice.
     let elsewhere = if s.model.has_attention { Vec::new() } else { waiting_elsewhere(&s.model) };
-    if s.model.has_attention && let Some(dot) = crate::needs::header_dot(s, t) { right = right.child(dot); }
     if let Some(first) = elsewhere.first().cloned() {
         let n = elsewhere.len();
         let label = format!("{n} other session{} waiting for input", if n == 1 { "" } else { "s" });
@@ -619,7 +618,12 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
             .on_press(move |s: &mut State, tx: &mut Tx| crate::commands::run(s, cmd, tx))
     };
     let unread = s.alerts.unread();
-    if unread > 0 { right = right.child(text_button("notifications", format!("● {unread}"), t.info, "notifications.open")); }
+    if unread > 0 {
+        right = right.child(text_button("notifications", unread.to_string(), t.secondary, "notifications.open")
+            .label(format!("{unread} unread notification{}", if unread == 1 { "" } else { "s" }))
+            .help("Notifications. Middle-click marks all read.")
+            .on_middle_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "notifications.mark_all_read", tx)));
+    }
     // One Manager control (navigation.header manager_button): left click starts/ends the call with voice,
     // right click opens its small menu, which also carries the wake-word toggle.
     let manager_on = s.manager.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(false);

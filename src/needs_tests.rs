@@ -142,22 +142,16 @@ fn the_phone_heads_results_new_results_in_cores_order() {
 }
 
 #[test]
-fn the_header_dot_shows_only_while_sessions_need_you_and_opens_the_list() {
+fn the_header_has_no_dot_or_waiting_notice_and_the_command_opens_the_list() {
     let _core = fake_core();
     let mut s = state(sessions("d"));
     s.model.approvals.insert("a1".into(), crate::model::Approval { id: "a1".into(), session_id: "d-child".into(), call_id: String::new(), tool: "bash".into(),
         title: None, reason: None, args: json!({}), grantable: true });
     let mut rt = runtime(s);
-    assert_eq!(label(&rt, "needs-me"), "4 sessions need you");
-    assert!(!has(&rt, "waiting-elsewhere"), "the dot stands in for the other-waiting notice");
-    rt.click("needs-me");
+    assert!(!has(&rt, "needs-me") && !has(&rt, "waiting-elsewhere"));
+    rt.update(|s, tx| crate::commands::run(s, "attention.open", tx));
     wait(&mut rt);
     assert!(rt.state.needs.is_some());
-    press(&mut rt, rune::Key::Escape);
-
-    rt.update(|s, tx| { s.model.apply_snapshot(&snapshot(vec![session("d-r", "p", need("review", 1.0, "d-r"))])); tx.animated(); });
-    wait(&mut rt);
-    assert!(!has(&rt, "needs-me"), "review alone shows no dot");
 }
 
 #[test]

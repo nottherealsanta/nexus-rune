@@ -144,17 +144,6 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-/// The header's orange dot, only while sessions wait, failed or finished (review is not counted).
-pub fn header_dot(s: &State, t: &Tokens) -> Option<El> {
-    let n = s.model.needs().iter().filter(|(_, n)| n.state != NeedState::Review).count();
-    if n == 0 { return None; }
-    let label = if n == 1 { "1 session needs you".to_owned() } else { format!("{n} sessions need you") };
-    Some(el().key("needs-me").w(28.0).h(28.0).center().radius(3.0).hover_fill(t.hover)
-        .role("button").label(label.clone()).help(label)
-        .child(el().w(8.0).h(8.0).radius(4.0).fill(t.accent))
-        .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "attention.open", tx)))
-}
-
 /// The roots on screen right now whose result Core still holds as unseen.
 fn unseen_on_screen(s: &State) -> Vec<(String, f64)> {
     let shown: Vec<String> = if s.is_phone() {

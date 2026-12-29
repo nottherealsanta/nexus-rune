@@ -4103,6 +4103,16 @@ fn a_middle_click_on_a_tab_closes_it() {
 }
 
 #[test]
+fn a_middle_click_on_the_notifications_badge_marks_all_read() {
+    let notice = r#"{"t":1.2,"type":"tap","key":"composer"},{"t":1.4,"type":"type","text":"/learn "},{"t":2.2,"type":"tap","key":"send"}"#;
+    let before = run_client("badge-middle-before", "1200x800", Some("s1"), Some(&format!("[{notice}]")), "3.5");
+    let after = run_client("badge-middle", "1200x800", Some("s1"),
+        Some(&format!(r#"[{notice},{{"t":2.9,"type":"tap","key":"notifications","button":"middle"}}]"#)), "3.5");
+    assert!(before.keyed("notifications"), "the usage notice shows an unread badge: {:?}", before.texts());
+    assert!(!after.keyed("notifications"), "the badge clears and the drawer stays closed: {:?}", after.texts());
+}
+
+#[test]
 fn layout_survives_restart_and_drops_a_missing_file() {
     let dir = std::env::temp_dir().join(format!("nexus-rune-layout-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
