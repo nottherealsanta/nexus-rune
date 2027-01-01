@@ -205,6 +205,8 @@ pub struct State {
     pub automations: crate::automations::Automations,
     /// The ticket board (`board.open`), its scope, list, selection and rail count.
     pub board: crate::board::Board,
+    /// The New ticket dialog (`ticket.new`).
+    pub ticket_new: crate::ticket_new::TicketNew,
     /// The new-session composer's schedule mode (`schedule.open`).
     pub schedule: crate::schedule::Schedule,
     /// The Scheduled messages dialog (`scheduled.open`): pending and failed sends of all projects.
@@ -545,6 +547,7 @@ impl State {
             btw: None,
             automations: Default::default(),
             board: Default::default(),
+            ticket_new: Default::default(),
             schedule: Default::default(),
             scheduled: Default::default(),
             scheduled_sidebar: Default::default(),
@@ -2202,7 +2205,7 @@ fn leader_allowed(s: &State) -> bool {
         && s.btw.is_none() && !s.automations.open && !s.scheduled.open
         && s.scheduled_sidebar.menu.is_none() && s.scheduled_sidebar.confirm.is_none()
         && !s.recorder.open && s.manager_ui.consent.is_none() && s.manager_ui.context.is_none() && s.manager_ui.card.is_none() && !s.manager_ui.menu_open
-        && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none()
+        && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none() && !s.ticket_new.open
         && s.provider_detail.is_none() && s.git_ui.input.is_none() && !s.git_ui.picker
         && !s.scm.output_open && !s.scm.commit_menu && !s.scm.stash_menu && !s.scm.worktree_picker
         && s.editor.goto.is_none() && s.editor.find.is_none() && s.history_search.is_none() && s.worktree_info.is_none()
@@ -2340,7 +2343,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || s.btw.is_some() || s.automations.open || s.scheduled.open
         || s.scheduled_sidebar.menu.is_some() || s.scheduled_sidebar.confirm.is_some()
         || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.manager_ui.context.is_some() || s.manager_ui.card.is_some() || s.manager_ui.menu_open
-        || s.scm.output_open;
+        || s.scm.output_open || s.ticket_new.open;
     // A video file tab owns bare Space when no control has focus. The manifest's Space bindings are scoped to
     // a focused turn or Manager card, so a file tab does not collide with them.
     let space = matches!(&ev.key, Key::Text(t) if t == " ") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift;

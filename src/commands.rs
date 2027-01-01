@@ -286,7 +286,7 @@ const IMPLEMENTED: &[&str] = &[
     "files.new_file", "files.new_folder", "files.rename", "files.delete", "files.refresh", "files.toggle_ignored", "files.root_toggle",
     "files.duplicate", "copy.file_relative_path", "files.collapse_all", "files.open_terminal", "files.open_folder", "files.remove_folder",
     "layout.open_to_side",
-    "session.resources", "session.subagents", "session.btw", "board.open", "automations.open", "schedule.open", "scheduled.open",
+    "session.resources", "session.subagents", "session.btw", "board.open", "ticket.new", "automations.open", "schedule.open", "scheduled.open",
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
     "layout.join_right", "layout.join_down",
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
@@ -585,6 +585,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             crate::board::open(s);
             tx.focus_when_shown("board-list", true);
         }
+        "ticket.new" => crate::ticket_new::command(s, tx),
         "automations.open" => crate::automations::open(s),
         "schedule.open" => crate::schedule::open(s, tx),
         "scheduled.open" => crate::scheduled::open(s),
@@ -1679,7 +1680,8 @@ mod tests {
         // (git.stage_selection, unstage_selection, discard_selection).
         // +1: git.toggle_blame.
         // +1: attention.open ("Needs me").
-        let editor_commands = 25 + 3 + 6 + 8 + 3 + 1 + 1 + usize::from(cfg!(target_os = "macos"));
+        // +2: board.open and ticket.new.
+        let editor_commands = 25 + 3 + 6 + 8 + 3 + 1 + 1 + 2 + usize::from(cfg!(target_os = "macos"));
         // +6: Rune-only timeline.quote_selection, layout.focus_group_1..4 and layout.zen.
         assert_eq!(catalogue.len(), 261 + editor_commands);
         assert_eq!(catalogue.iter().any(|(c, _, _)| c.id == "file.open_local"), cfg!(target_os = "macos"));

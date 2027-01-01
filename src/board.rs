@@ -525,6 +525,18 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
         };
         switch = switch.child(b);
     }
+    let new_ticket = el()
+        .key("board-new-ticket")
+        .h(28.0)
+        .px(10.0)
+        .radius(4.0)
+        .center()
+        .role("button")
+        .label("New ticket")
+        .fill(t.accent)
+        .hover_fill(t.accent)
+        .child(text("New ticket").font(BASE_MED).color(t.on_accent))
+        .on_press(|s: &mut State, tx: &mut Tx| crate::ticket_new::open(s, tx));
     let header = row()
         .key("board-header")
         .w_full()
@@ -541,6 +553,7 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
                 .shrink()
                 .min_w(0.0),
         )
+        .child(new_ticket)
         .child(switch);
     let mut body = col().w_full().grow(1.0).shrink().min_h(0.0).justify_start();
     if s.board.unavailable {

@@ -1,0 +1,407 @@
+//! New ticket dialog (`ticket.new`, and the board header's **New ticket** button, plan 102): the
+//! title, goal, project and worktree choice are posted to `/api/ticket`; **Create and start**
+//! then starts the ticket. A failed start leaves the created ticket on the board and says so.
+
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
+use rune_kit::{ButtonVariant, Dialog, Kit, Select, SelectAppearance, SelectOption, SelectState, TextArea, TextInput};
+use serde_json::json;
+
+use crate::app::{Centre, State};
+use crate::net;
+use crate::theme::Tokens;
+use crate::ui::{BASE, META};
+
+const TITLE_MAX: usize = 120;
+const NO_PROJECT: &str = "none";
+
+/// The dialog's state. The title, goal, project and worktree choice stay as a draft when the dialog
+/// is dismissed without creating; a successful create clears them.
+pub struct TicketNew {
+    pub open: bool,
+    pub title: TextEdit,
+    pub goal: TextEdit,
+    /// Chosen project id; `None` is **No project**.
+    pub project: Option<String>,
+    pub worktree: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub project_select: SelectState,
+}
+
+impl Default for TicketNew {
+    fn default() -> Self {
+        TicketNew {
+            open: false,
+            title: TextEdit::new(""),
+            goal: TextEdit::new(""),
+            project: None,
+            worktree: false,
+            busy: false,
+            error: None,
+            project_select: SelectState::default(),
+        }
+    }
+}
+
+fn enc(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+pub(crate) fn has_draft(s: &State) -> bool {
+    !s.ticket_new.title.text.trim().is_empty() || !s.ticket_new.goal.text.trim().is_empty()
+}
+
+pub(crate) fn goal_title(s: &State) -> String {
+    s.ticket_new
+        .goal
+        .text
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(TITLE_MAX)
+        .collect()
+}
+
+/// The title sent and shown as the placeholder fallback when the title field is empty.
+pub(crate) fn title(s: &State) -> String {
+    let typed = s.ticket_new.title.text.trim();
+    if !typed.is_empty() {
+        return typed.chars().take(TITLE_MAX).collect();
+    }
+    goal_title(s)
+}
+
+pub(crate) fn can_create(s: &State) -> bool {
+    !s.ticket_new.busy && !title(s).is_empty()
+}
+
+/// Open the form. A fresh dialog defaults the project to the selected project; a kept draft keeps
+/// its own project and worktree choice. The form state and its requests do not depend on the
+/// desktop dialog, so a phone sheet can drive the same functions.
+pub fn open(s: &mut State, tx: &mut Tx) {
+    if !s.ticket_new.busy && !has_draft(s) {
+        s.ticket_new.project = s.project.clone();
+        s.ticket_new.worktree = false;
+    }
+    s.ticket_new.open = true;
+    s.ticket_new.error = None;
+    s.ticket_new.project_select = SelectState::default();
+    s.model.bump();
+    tx.focus_when_shown("ticket-new-title", false);
+}
+
+/// Dismiss without creating: keep the typed draft, but forget an empty dialog's default project.
+pub fn close(s: &mut State) {
+    if s.ticket_new.busy {
+        return;
+    }
+    if !has_draft(s) {
+        s.ticket_new.title = TextEdit::new("");
+        s.ticket_new.goal = TextEdit::new("");
+        s.ticket_new.project = None;
+        s.ticket_new.worktree = false;
+    }
+    s.ticket_new.open = false;
+    s.ticket_new.error = None;
+    s.ticket_new.project_select = SelectState::default();
+    s.model.bump();
+}
+
+/// Cmd/Ctrl+Enter creates (the board's **Create**, or **Create** for No project).
+pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
+    if !s.ticket_new.open {
+        return false;
+    }
+    if ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.shift && !ev.mods.alt {
+        if can_create(s) {
+            submit(s, false);
+        }
+        return true;
+    }
+    false
+}
+
+/// Close the dialog, show the new ticket selected on the board, and switch to All projects when
+/// the current scope hides it.
+fn finish_create(s: &mut State, id: &str, project_id: Option<&str>) {
+    s.ticket_new = TicketNew::default();
+    s.centre = Centre::Board;
+    s.board.selected = Some(id.to_owned());
+    s.board.show_all_done = false;
+    if !s.board.all && s.project.as_deref() != project_id {
+        s.board.all = true;
+        s.board.list = None;
+        s.board.unavailable = false;
+        s.board.error = None;
+    }
+    s.model.bump();
+    crate::board::load(s);
+    crate::board::load_rail(s);
+}
+
+fn start_ticket(s: &mut State, id: String) {
+    let path = format!("/api/ticket/{}/start", enc(&id));
+    net::send_detailed(&s.handle, "POST", path, Some(json!({})), move |s: &mut State, r, _: &mut Tx| {
+        match r {
+            Ok(_) => {
+                crate::board::load(s);
+                crate::board::load_rail(s);
+            }
+            Err(e) => {
+                s.notice = Some(format!("Ticket {id} was created but not started: {}", e.message));
+                crate::board::load(s);
+            }
+        }
+        s.model.bump();
+    });
+}
+
+/// **Create** (`start = false`) or **Create and start** (`start = true`). The ticket is posted once;
+/// if its start then fails the ticket stays created and the board says it was not started.
+pub fn submit(s: &mut State, start: bool) {
+    if !can_create(s) {
+        return;
+    }
+    let title = title(s);
+    let goal = s.ticket_new.goal.text.trim().to_owned();
+    let project = s.ticket_new.project.clone();
+    let worktree = project.is_some() && s.ticket_new.worktree;
+    let mut body = json!({"title": title});
+    if !goal.is_empty() {
+        body["goal"] = json!(goal);
+    }
+    if let Some(p) = project {
+        body["project"] = json!(p);
+    }
+    if worktree {
+        body["run_in"] = json!("worktree");
+    }
+    s.ticket_new.busy = true;
+    s.ticket_new.error = None;
+    s.model.bump();
+    net::send_detailed(&s.handle, "POST", "/api/ticket", Some(body), move |s: &mut State, r, _: &mut Tx| {
+        s.ticket_new.busy = false;
+        match r {
+            Ok(v) => match v["id"].as_str().filter(|id| !id.is_empty()) {
+                Some(id) => {
+                    let id = id.to_owned();
+                    let project_id = v["project_id"].as_str().map(str::to_owned);
+                    finish_create(s, &id, project_id.as_deref());
+                    if start {
+                        start_ticket(s, id);
+                    }
+                }
+                None => s.ticket_new.error = Some("Core did not return a ticket id.".into()),
+            },
+            Err(e) => s.ticket_new.error = Some(e.message),
+        }
+        s.model.bump();
+    });
+}
+
+pub(crate) fn project_choices(s: &State) -> Vec<SelectOption> {
+    let mut choices = vec![SelectOption::new(NO_PROJECT, "No project")];
+    for p in s.model.ordered_projects() {
+        choices.push(SelectOption::new(p.id.clone(), p.name.clone()));
+    }
+    if let Some(id) = s.ticket_new.project.as_deref() {
+        if !choices.iter().any(|o| o.id() == id) {
+            let name = s.model.projects.get(id).map(|p| p.name.clone()).unwrap_or_else(|| id.to_owned());
+            choices.push(SelectOption::new(id.to_owned(), name));
+        }
+    }
+    choices
+}
+
+fn project_select(s: &State, choices: &[SelectOption], current: &str) -> Select {
+    Select::options("ticket-new-project", choices.to_vec())
+        .label("Project")
+        .current(Some(current))
+        .appearance(SelectAppearance::Field)
+        .fill()
+        .open_state(&s.ticket_new.project_select, |s: &mut State| &mut s.ticket_new.project_select)
+        .on_choose(|s: &mut State, value: &str, _: &mut Tx| {
+            s.ticket_new.project = if value == NO_PROJECT { None } else { Some(value.to_owned()) };
+            if s.ticket_new.project.is_none() {
+                s.ticket_new.worktree = false;
+            }
+            s.ticket_new.error = None;
+            s.model.bump();
+        })
+}
+
+fn label(t: &Tokens, words: &'static str) -> El {
+    text(words).font(META).color(t.secondary)
+}
+
+fn worktree_checkbox(s: &State, t: &Tokens) -> El {
+    let on = s.ticket_new.worktree;
+    let tint = if on { t.violet } else { t.faint };
+    let boxed = el().size(16.0, 16.0).radius(3.0).border(1.5, tint).center();
+    let boxed = if on { boxed.fill(t.violet).child(el().size(6.0, 6.0).radius(1.0).fill(t.canvas)) } else { boxed };
+    let mut row_ = row()
+        .key("ticket-new-worktree")
+        .w_full()
+        .h(28.0)
+        .gap(8.0)
+        .center_y()
+        .role("checkbox")
+        .label("Work in a new worktree")
+        .checked(on)
+        .disabled(s.ticket_new.busy)
+        .child(boxed)
+        .child(text("Work in a new worktree").font(BASE).color(t.text));
+    if !s.ticket_new.busy {
+        row_ = row_.hover_fill(t.hover).on_press(|s: &mut State| {
+            s.ticket_new.worktree = !s.ticket_new.worktree;
+            s.model.bump();
+        });
+    }
+    row_
+}
+
+/// The New ticket desktop dialog, drawn over any desktop view (a phone sheet will draw the same
+/// form state itself).
+pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
+    if !s.ticket_new.open {
+        return;
+    }
+    let fallback = goal_title(s);
+    let placeholder = if s.ticket_new.title.text.trim().is_empty() { fallback } else { String::new() };
+    let title_input = TextInput::new(&s.ticket_new.title)
+        .label("Title")
+        .placeholder(placeholder)
+        .max_len(TITLE_MAX)
+        .width(None)
+        .text_style(BASE)
+        .on_edit(|s: &mut State| &mut s.ticket_new.title)
+        .on_key_preview(|s: &mut State, ev: &KeyEvent, _| key(s, ev))
+        .autofocus()
+        .build(k)
+        .key("ticket-new-title")
+        .w_full();
+    let goal_input = TextArea::new(&s.ticket_new.goal)
+        .label("What should be done?")
+        .placeholder("What should be done?")
+        .width(None)
+        .auto_grow(3, 9)
+        .return_inserts_newline(true)
+        .on_edit(|s: &mut State| &mut s.ticket_new.goal)
+        .on_key_preview(|s: &mut State, ev: &KeyEvent, _| key(s, ev))
+        .build(k)
+        .key("ticket-new-goal")
+        .w_full();
+
+    let choices = project_choices(s);
+    let current = s.ticket_new.project.clone().unwrap_or_else(|| NO_PROJECT.to_owned());
+    let trigger = project_select(s, &choices, &current).build_trigger(k);
+
+    let mut body = col()
+        .w_full()
+        .px(16.0)
+        .pb(4.0)
+        .gap(6.0)
+        .child(label(t, "Title"))
+        .child(title_input)
+        .child(label(t, "What should be done?"))
+        .child(goal_input)
+        .child(label(t, "Project"))
+        .child(trigger);
+    if s.ticket_new.project.is_some() {
+        body = body.child(worktree_checkbox(s, t));
+    }
+    if let Some(error) = &s.ticket_new.error {
+        body = body.child(
+            text(error.clone())
+                .font(BASE)
+                .color(t.error)
+                .wrap()
+                .key("ticket-new-error"),
+        );
+    }
+
+    let enabled = can_create(s);
+    let has_project = s.ticket_new.project.is_some();
+    let mut create = crate::dialog_footer::button(
+        "Create",
+        if has_project { ButtonVariant::Neutral } else { ButtonVariant::Contrast },
+    )
+    .disabled(!enabled);
+    if enabled {
+        create = create.on_press(|s: &mut State| submit(s, false));
+    }
+    let mut actions = vec![create.build(k).key("ticket-new-create")];
+    if has_project {
+        let mut start = crate::dialog_footer::button("Create and start", ButtonVariant::Contrast)
+            .disabled(!enabled);
+        if enabled {
+            start = start.on_press(|s: &mut State| submit(s, true));
+        }
+        actions.push(start.build(k).key("ticket-new-create-start"));
+    }
+    let footer = crate::dialog_footer::actions(t, actions);
+
+    Dialog::new("ticket-new", "New ticket")
+        .open(true)
+        .width(520.0)
+        .fit()
+        .close_disabled(s.ticket_new.busy)
+        .on_close(close)
+        .on_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| key(s, ev))
+        .child(body)
+        .footer(footer)
+        .build(k, layer);
+
+    // Built after the dialog so the listbox is layered above it.
+    project_select(s, &choices, &current).build_overlay(k, layer);
+}
+
+/// `ticket.new`: open the New ticket dialog from any desktop/web view; never on phone.
+pub fn command(s: &mut State, tx: &mut Tx) {
+    if s.is_phone() {
+        return;
+    }
+    open(s, tx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        State::new(app.handle())
+    }
+
+    #[test]
+    fn the_fallback_title_is_the_goals_first_line_cut_at_120() {
+        let mut s = state();
+        s.ticket_new.title = TextEdit::new("  ");
+        s.ticket_new.goal = TextEdit::new("First line of the goal\nSecond line");
+        assert_eq!(title(&s), "First line of the goal");
+        let long = "x".repeat(200);
+        s.ticket_new.goal = TextEdit::new(format!("{long}\nsecond"));
+        assert_eq!(title(&s).chars().count(), 120);
+        assert!(can_create(&s));
+        s.ticket_new.goal = TextEdit::new("   ");
+        assert!(!can_create(&s));
+    }
+
+    #[test]
+    fn the_title_falls_back_only_when_empty() {
+        let mut s = state();
+        s.ticket_new.title = TextEdit::new("Typed title");
+        s.ticket_new.goal = TextEdit::new("Goal line\nmore");
+        assert_eq!(title(&s), "Typed title");
+    }
+}

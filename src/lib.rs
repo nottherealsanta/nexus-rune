@@ -120,6 +120,7 @@ pub mod terminal_grid;
 pub mod timeline_rail;
 pub mod terminal_ui;
 pub mod theme;
+pub mod ticket_new;
 pub mod timeline_images;
 mod timeline_window;
 pub mod timeline_menu;
