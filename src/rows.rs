@@ -97,7 +97,7 @@ pub enum Row {
     Handoff { key: String, from: String, summary: String, time: String, origin: Option<String>, omitted: Option<String> },
     /// A diagnostic: a turn's error, a recovery, a live provider error.
     Diag { key: String, text: String, tone: Tone },
-    Footer { key: String, text: String, details: Vec<String>, checks: Option<crate::status::Checks>, copy: String, copy_all: String },
+    Footer { key: String, text: String, details: Vec<String>, copy: String, copy_all: String },
     /// A handoff summary is being written, or a stopped user compaction entry; `action` carries the handoff id.
     Compacting { key: String, text: String, action: Option<CompactionAction> },
     /// Older messages exist before the first loaded one.
@@ -346,7 +346,8 @@ struct TurnMeta {
     diags: Vec<(String, String, Tone, Option<i64>)>,
     /// The status glyph a folded band shows.
     glyph: &'static str,
-    checks: Option<crate::status::Checks>,
+    /// The code changed after the newest recorded checks.
+    code_changed: bool,
 }
 
 fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy: bool, name: &dyn Fn(&str) -> String) -> TurnMeta {
@@ -399,7 +400,7 @@ fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy:
         unknown,
         duration: end_time - msgs[start].created,
         finished: group.last().and_then(|t| t.finished),
-        checks: group.iter().rev().find_map(|t| t.checks.clone()),
+        code_changed: group.iter().rev().find_map(|t| t.code_changed).unwrap_or(false),
         running: busy && last,
         effort,
         speed: (speed_time > 0.0).then(|| speed_tokens as f64 / speed_time),
@@ -446,6 +447,7 @@ fn turn_details(m: &TurnMeta) -> Vec<String> {
     if let Some(speed) = m.speed {
         details.push(format!("Speed: {:.0} tok/s", speed));
     }
+    if m.code_changed { details.push(crate::status::CODE_CHANGED.to_owned()); }
     details
 }
 
@@ -743,7 +745,7 @@ fn build_inner(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded
             }
             if !meta.running {
                 let (copy, copy_all) = copy_turn(&msgs[turn_start..=mi]);
-                flat.push(Row::Footer { key: format!("footer:{sid}:{turn_at}"), text: footer_text(meta, &fallback, time_format), details: turn_details(meta), checks: meta.checks.clone(), copy, copy_all });
+                flat.push(Row::Footer { key: format!("footer:{sid}:{turn_at}"), text: footer_text(meta, &fallback, time_format), details: turn_details(meta), copy, copy_all });
             }
         }
     }
