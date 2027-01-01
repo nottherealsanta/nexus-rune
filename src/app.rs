@@ -1181,7 +1181,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 s.project = s.model.ordered_projects().first().map(|p| p.id.clone());
             }
             // Nothing to open at launch: show the new-session view with the last agent and its model.
-            if first && s.project.is_some() && s.model.selected().is_none() && !s.is_phone() && !cfg!(target_os = "android") {
+            if first && !s.general && s.project.is_some() && s.model.selected().is_none() && !s.is_phone() && !cfg!(target_os = "android") {
                 show_new(s);
                 tx.focus_when_shown("composer", true);
                 s.launch_focus_until = Some(crate::fmt::now() + 2.0);
@@ -1344,8 +1344,18 @@ fn pick_initial(s: &mut State) {
         s.pending_open = None;
         return;
     }
-    let first = s.model.ordered_projects().into_iter()
-        .find_map(|p| s.model.roots_of(&p.id, false).first().map(|x| x.id.clone()));
+    if s.is_phone() { s.general = false; }
+    // General is restored as the last place: keep its list and layout rather than opening a project session.
+    if s.general {
+        if crate::layout_store::switch_general(s) && s.layout.groups.iter().any(|g| !g.tabs.is_empty()) {
+            crate::layout::follow(s);
+        }
+        s.pending_open = None;
+        return;
+    }
+    let first = if s.is_phone() { None } else { s.project.as_ref().and_then(|p| s.model.roots_of(p, false).first().map(|x| x.id.clone())) }
+        .or_else(|| s.model.ordered_projects().into_iter()
+            .find_map(|p| s.model.roots_of(&p.id, false).first().map(|x| x.id.clone())));
     if let Some(id) = first { open_session(s, id); }
     s.pending_open = None;
 }
@@ -1415,7 +1425,7 @@ fn load_worktrees(s: &mut State, project: &str) {
 }
 
 fn worktrees_arrived(s: &mut State, pid: &str) {
-    // General is not a project: its Manager sessions open in whichever project layout is showing.
+    // General has its own layout; worktrees only restore a project's tabs.
     if s.project.as_deref() == Some(pid) && !s.general {
         let directory = s.model.selected().and_then(|id| s.model.sessions.get(id))
             .filter(|session| session.project_id == pid).map(|session| session.directory.clone())
@@ -1699,13 +1709,16 @@ pub fn select_session(s: &mut State, id: String) {
 pub fn close_tab(s: &mut State, id: &str) { crate::layout::close_session(s, id); }
 
 /// A rail tile: another project opens it with its sessions; the current one shows or hides the sidebar.
-/// The Manager dropdown's View all sessions: lists every Manager session in the sidebar. General is not a
-/// project, so the rail has no entry for it; picking a project there leaves the list.
+/// General is the fixed first rail entry and the Manager dropdown's View all sessions: it lists every
+/// Manager session and WhatsApp chat in the sidebar. Picking a project leaves it.
 pub fn show_general(s: &mut State) {
     if !s.general { crate::new_draft::sync(s); }
     s.general = true;
     s.left_open = true;
     s.left_tab = LeftTab::Sessions;
+    if crate::layout_store::switch_general(s) && s.layout.groups.iter().any(|g| !g.tabs.is_empty()) {
+        crate::layout::follow(s);
+    }
 }
 
 pub fn press_project(s: &mut State, id: String) {
@@ -1887,9 +1900,9 @@ pub fn show_left(s: &mut State, tab: LeftTab) {
 
 fn load_left(s: &mut State) {
     match s.left_tab {
-        LeftTab::Files => crate::panes::load_dir(s, String::new()),
-        LeftTab::Git => crate::scm::load(s),
-        LeftTab::Sessions | LeftTab::Search => {}
+        LeftTab::Files if !s.general => crate::panes::load_dir(s, String::new()),
+        LeftTab::Git if !s.general => crate::scm::load(s),
+        LeftTab::Files | LeftTab::Git | LeftTab::Sessions | LeftTab::Search => {}
     }
 }
 

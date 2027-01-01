@@ -49,6 +49,8 @@ struct ClientPrefs {
     anchor_prompt: Option<bool>,
     zoom: Option<f32>,
     auto_save: Option<String>,
+    general: Option<bool>,
+    project: Option<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -112,6 +114,8 @@ pub fn restore_prefs(s: &mut State) {
         s.anchor_prompt_on = p.anchor_prompt.unwrap_or(s.anchor_prompt_on);
         s.zoom = crate::zoom::normalize(p.zoom.unwrap_or(s.zoom));
         s.file_tabs.auto_save = p.auto_save.as_deref().map(crate::editor::tabs::AutoSave::parse).unwrap_or_default();
+        s.general = p.general.unwrap_or(false);
+        if let Some(project) = p.project.filter(|p| !p.is_empty()) { s.project = Some(project); }
     }
     s.saved_prefs = prefs_json(s);
 }
@@ -128,6 +132,8 @@ fn prefs_json(s: &State) -> String {
         turn_rail: Some(s.rail_on), scrollbar: Some(s.scrollbar_on), anchor_prompt: Some(s.anchor_prompt_on),
         zoom: Some(s.zoom),
         auto_save: Some(s.file_tabs.auto_save.key().to_owned()),
+        general: if s.is_phone() { None } else { Some(s.general) },
+        project: if s.is_phone() { None } else { s.project.clone() },
     };
     serde_json::to_string(&p).unwrap_or_default()
 }
@@ -2863,6 +2869,7 @@ mod tests {
             wake: Some(true), wake_nexus: Some(false), wake_hey_nexus: Some(true), wake_sensitivity: Some("high".into()),
             turn_rail: Some(false), scrollbar: Some(true), anchor_prompt: Some(true), zoom: Some(1.25),
             auto_save: Some("after delay".into()),
+            general: Some(true), project: Some("p1".into()),
         };
         assert_eq!(serde_json::from_str::<ClientPrefs>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
         assert_eq!(serde_json::from_str::<ClientPrefs>("{}").unwrap(), ClientPrefs::default());

@@ -219,7 +219,7 @@ fn term(s: &State, t: &str) -> bool {
         "focus.git_file" => s.scm.selected.is_some(),
         "panel.diff" => crate::diff_view::active_key(s).is_some() || crate::editor::changes::active_source(s).is_some(),
         "panel.git_diff" => crate::diff_stage::active_view(s).is_some(),
-        "terminal.open" => crate::terminal::any_open(s),
+        "terminal.open" => (s.general && !s.is_phone()) || crate::terminal::any_open(s),
         "terminal.selected" => crate::terminal::active_id(s).is_some(),
         "terminal.controlled" => crate::terminal::active_id(s).is_some_and(|id| s.terms.items.get(&id).is_some_and(|t| t.controlled)),
         "has_notifications" => s.alerts.unread() > 0,
@@ -437,7 +437,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             app::open_session(s, id);
         },
         "project.open" => if let Some(id) = s.focused_rail_project.clone().or_else(|| if s.general { None } else { s.project.clone() }) {
-            app::press_project(s, id);
+            if id == crate::ui::GENERAL_RAIL { app::show_general(s); } else { app::press_project(s, id); }
         },
         "session.tab_close" | "layout.tab_close" => {
             let g = s.layout.focus_id();
@@ -507,8 +507,12 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "files.toggle_ignored" => crate::panes::toggle_ignored(s),
         "files.root_toggle" => crate::panes::toggle_root(s),
         "layout.open_to_side" => crate::panes::open_to_side(s),
-        "terminal.open" => crate::terminal::open(s, tx),
-        "terminal.new" => crate::terminal::new_tab(s, tx),
+        "terminal.open" => if s.general && !s.is_phone() {
+            crate::layout::open(s, crate::layout::Tab::Terminal(crate::ui::GENERAL_RAIL.to_owned()));
+        } else { crate::terminal::open(s, tx) },
+        "terminal.new" => if s.general && !s.is_phone() {
+            crate::layout::open(s, crate::layout::Tab::Terminal(crate::ui::GENERAL_RAIL.to_owned()));
+        } else { crate::terminal::new_tab(s, tx) },
         "terminal.rename" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::begin_rename(s, &t, tx) },
         "terminal.close" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::request_close(s, &t) },
         "terminal.acquire" | "terminal.release" => if let Some(t) = crate::terminal::active_id(s) { crate::terminal::control(s, &t, id == "terminal.acquire") },

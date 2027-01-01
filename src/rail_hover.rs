@@ -168,6 +168,7 @@ pub fn wrap_tile(
     if s.rail_hover.open.as_deref() != Some(pid) {
         return trigger;
     }
+    let general = pid == crate::ui::GENERAL_RAIL;
     let mut card = col()
         .key(menu_key)
         .px(12.0)
@@ -176,12 +177,22 @@ pub fn wrap_tile(
         .max_w(280.0)
         .radius(k.radius.lg)
         .role("group")
-        .label(format!("{name} project details"))
-        .child(text(name.to_owned()).font(BASE_MED).color(t.text));
-    card = card.child(text(card_path(path, &s.home, PATH_MAX_CHARS)).key(format!("rail-popup-{pid}-path")).font(BASE).color(t.muted));
-    for (i, line) in count_lines(counts) {
-        let color = [t.violet, t.info, t.success, t.text][i];
-        card = card.child(text(line).key(format!("rail-popup-{pid}-{}", COUNT_LABELS[i])).font(BASE).color(color));
+        .label(if general { "General details".to_owned() } else { format!("{name} project details") })
+        .child(text(if general { "General".to_owned() } else { name.to_owned() }).font(BASE_MED).color(t.text));
+    if !general {
+        card = card.child(text(card_path(path, &s.home, PATH_MAX_CHARS)).key(format!("rail-popup-{pid}-path")).font(BASE).color(t.muted));
+    }
+    let lines = count_lines(counts);
+    if general {
+        if !lines.is_empty() {
+            let one = lines.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>().join(" · ");
+            card = card.child(text(one).key(format!("rail-popup-{pid}-counts")).font(BASE).color(t.secondary));
+        }
+    } else {
+        for (i, line) in lines {
+            let color = [t.violet, t.info, t.success, t.text][i];
+            card = card.child(text(line).key(format!("rail-popup-{pid}-{}", COUNT_LABELS[i])).font(BASE).color(color));
+        }
     }
     // The card keeps the popup surface's fill and shadow but not its hairline border; it also
     // appears, moves and disappears at once instead of fading or scaling.

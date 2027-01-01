@@ -600,10 +600,13 @@ pub fn sync(s: &mut State) {
         t.screen.sync_theme(dark);
     }
     if let Some(Tab::Terminal(id)) = s.layout.focused().active_tab().cloned() {
-        acknowledge(s, &id);
-        s.terms.recent = Some(id);
+        if !(s.general && !s.is_phone() && id == crate::ui::GENERAL_RAIL) {
+            acknowledge(s, &id);
+            s.terms.recent = Some(id);
+        }
     }
     for id in shown {
+        if s.general && !s.is_phone() && id == crate::ui::GENERAL_RAIL { continue; }
         if !s.terms.items.get(&id).is_some_and(|t| t.active) {
             s.terms
                 .items

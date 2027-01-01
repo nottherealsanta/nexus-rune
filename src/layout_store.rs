@@ -15,6 +15,9 @@ pub struct LayoutStore {
     dirty: HashMap<String, HashMap<String, crate::editor::FileBuf>>,
 }
 
+/// General is not a project, so its tabs use their own layout key.
+pub const GENERAL_LAYOUT_KEY: &str = "general";
+
 /// What a new-session draft belongs to: the layout (project and worktree) shown, else the project.
 pub fn scope(s: &State) -> String {
     s.layout_store.key.clone().unwrap_or_else(|| format!("p:{}", s.project.as_deref().unwrap_or_default()))
@@ -178,6 +181,27 @@ fn worktree(s: &State, project: &str, directory: &str) -> Option<String> {
 }
 
 /// Switch after worktrees are known; returns true when a saved or empty layout was installed.
+pub fn switch_general(s: &mut State) -> bool {
+    if s.is_phone() { return false; }
+    if s.layout_store.key.as_deref() == Some(GENERAL_LAYOUT_KEY) { return false; }
+    crate::new_draft::leaving(s);
+    save(s);
+    let dirty_ids: std::collections::HashSet<String> = s.editor.bufs.iter().filter(|(_, b)| b.dirty()).map(|(id, _)| id.clone()).collect();
+    s.editor.bufs.retain(|id, _| dirty_ids.contains(id));
+    s.docs.files.clear();
+    s.docs.diffs.clear();
+    let saved = entries().get(GENERAL_LAYOUT_KEY).and_then(|v| Layout::from_saved(v));
+    s.layout_store.project = s.layout_store.project.clone().or_else(|| s.project.clone());
+    s.layout_store.key = Some(GENERAL_LAYOUT_KEY.to_owned());
+    s.layout_store.generation += 1;
+    s.layout = saved.unwrap_or_default();
+    if let Some(d) = s.layout.new_draft.take() { s.new_drafts.insert(GENERAL_LAYOUT_KEY.to_owned(), d); }
+    crate::new_draft::restore(s, GENERAL_LAYOUT_KEY);
+    s.layout_store.ever_loaded = true;
+    s.layout_store.saved.clear();
+    true
+}
+
 pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
     if s.is_phone() { return false; }
     let Some(tree) = worktree(s, project, directory) else {

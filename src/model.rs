@@ -1228,6 +1228,15 @@ impl Model {
         self.sessions.get(id).is_some_and(|s| s.kind == "chat")
     }
 
+    /// The quiet second-line name of a General session row; real agent names come later.
+    pub fn general_agent_name(ses: &Session) -> &'static str {
+        match ses.kind.as_str() {
+            "manager" => "Manager",
+            "chat" => "WhatsApp",
+            _ => "Agent",
+        }
+    }
+
     pub fn children_of(&self, id: &str) -> Vec<&Session> {
         let index = self.children_index();
         index.children(id).iter().filter_map(|id| self.sessions.get(id)).collect()
@@ -1320,6 +1329,24 @@ impl Model {
             let i = if waiting.contains(s.id.as_str()) { 0 }
                 else if self.running.contains(&s.id) || s.status == "busy" { 2 }
                 else if self.is_unread(&s.id) { 1 }
+                else { 3 };
+            c[i] += 1;
+        }
+        c
+    }
+
+    /// The rail's counters over General's sessions (Manager episodes and WhatsApp chats):
+    /// attention, finished (unread), running, idle. A WhatsApp chat never counts as needs you.
+    pub fn general_counts(&self) -> [usize; 4] {
+        let waiting: HashSet<&str> = self.approvals.values().map(|a| a.session_id.as_str())
+            .chain(self.questions.values().map(|q| q.session_id.as_str()))
+            .map(|id| self.root_of(id)).collect();
+        let mut c = [0; 4];
+        for s in self.sessions.values().filter(|s| matches!(s.kind.as_str(), "manager" | "chat") && s.parent_id.is_none() && !s.archived) {
+            let chat = s.kind == "chat";
+            let i = if !chat && waiting.contains(s.id.as_str()) { 0 }
+                else if self.running.contains(&s.id) || s.status == "busy" { 2 }
+                else if !chat && self.is_unread(&s.id) { 1 }
                 else { 3 };
             c[i] += 1;
         }
@@ -1862,5 +1889,24 @@ mod tests {
         assert_eq!(m.streaming["s1"].text, "keep");
         assert_eq!(m.streaming["s1"].reasoning, "thought");
         assert_eq!(m.streaming["s1"].tools.len(), 1);
+    }
+
+    #[test]
+    fn general_counts_include_manager_and_chat_roots_and_name_each_agent() {
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({
+            "watermark": {"generation":"g", "head": 1}, "projects": [], "approvals": [], "questions": [], "running": [],
+            "sessions": [
+                {"id":"m1","project_id":null,"kind":"manager","title":"Manager one","status":"idle","created":1.0,"updated":1.0},
+                {"id":"m2","project_id":null,"kind":"manager","title":"Manager old","status":"idle","archived":true,"created":1.0,"updated":1.0}
+            ]
+        }));
+        m.apply_chat_list(&[
+            json!({"id":"c1","project_id":null,"kind":"chat","title":"Asha","status":"busy","created":2.0,"updated":2.0}),
+            json!({"id":"c2","project_id":null,"kind":"chat","title":"Old chat","status":"idle","archived":true,"created":1.0,"updated":1.0}),
+        ]);
+        assert_eq!(m.general_counts(), [0, 0, 1, 1], "archived roots are left out; chat busy counts running");
+        assert_eq!(Model::general_agent_name(&m.sessions["m1"]), "Manager");
+        assert_eq!(Model::general_agent_name(&m.sessions["c1"]), "WhatsApp");
     }
 }

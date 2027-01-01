@@ -641,13 +641,48 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
 
 // ------------------------------------------------------------------------------------- project rail
 
-/// Rail keyboard order: the projects in their stored order.
-pub(crate) fn rail_order(m: &crate::model::Model) -> Vec<String> {
-    m.ordered_projects().iter().map(|p| p.id.clone()).collect()
-}
-
 /// The sessions list's group key for the Manager's sessions (real project ids are never this).
 pub(crate) const GENERAL_RAIL: &str = "general";
+
+/// Rail keyboard order: General first, then the projects in their stored order.
+pub(crate) fn rail_order(m: &crate::model::Model) -> Vec<String> {
+    std::iter::once(GENERAL_RAIL.to_owned()).chain(m.ordered_projects().iter().map(|p| p.id.clone())).collect()
+}
+
+/// The diamond General tile pinned first in the rail: not a project, never draggable or reorderable.
+fn general_tile(s: &State, k: &Kit, t: &Tokens) -> El {
+    let m = &s.model;
+    let counts = m.general_counts();
+    let current = s.general;
+    let keyed = s.project_rail_focused && s.focused_rail_project.as_deref().map_or(current, |id| id == GENERAL_RAIL);
+    let colour = if keyed { t.accent } else if current { t.highlight } else { t.muted.alpha(0.6) };
+    let tones = [t.violet, t.info, t.success, t.text];
+    let corner = |i: usize| {
+        let n = counts[i];
+        text(if n == 0 { " ".to_owned() } else if n > 9 { "*".to_owned() } else { n.to_string() }).font(RAIL_COUNT).color(tones[i])
+    };
+    let names = ["attention", "unread", "running", "idle"];
+    let detail = names.iter().enumerate().map(|(i, w)| format!("{} {w}", counts[i])).collect::<Vec<_>>().join(", ");
+    let mut tile = col().key(GENERAL_RAIL).w_full().items_center().py(8.0).role("button").focusable(true)
+        .label(format!("General · {detail}")).focus_selected(current)
+        .press_scale(0.97)
+        .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
+        .child(row().w_full().px(4.0).justify_between().child(corner(0)).child(corner(1)))
+        .child(glyph(&ic::DIAMOND, 14.0, colour))
+        .child(row().w_full().px(4.0).justify_between().child(corner(2)).child(corner(3)))
+        .on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
+            if inside { s.rail_hover.enter(GENERAL_RAIL.to_owned(), tx); } else { s.rail_hover.leave(GENERAL_RAIL); }
+        })
+        .on_focus_change(|s: &mut State, focused, _: &mut Tx| {
+            if focused { s.rail_hover.show_now(GENERAL_RAIL.to_owned()); s.focused_rail_project = Some(GENERAL_RAIL.to_owned()); }
+            else if s.focused_rail_project.as_deref() == Some(GENERAL_RAIL) { s.focused_rail_project = None; }
+        })
+        .on_press(|s: &mut State, tx: &mut Tx| { s.rail_hover.dismiss(); app::show_general(s); tx.instant(); });
+    if counts.iter().all(|n| *n == 0) { tile = tile.child(el().w(12.0).h(1.0).fill(t.border.alpha(0.5))); }
+    tile = if current { tile.fill(t.sidebar_selected) } else if keyed { tile.fill(t.active) } else { tile.hover_fill(t.hover) };
+    let mut layer = Vec::new();
+    crate::rail_hover::wrap_tile(s, GENERAL_RAIL, "General", "", counts, tile, k, t, &mut layer)
+}
 
 fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     let m = &s.model;
@@ -658,6 +693,8 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         let marks = m.project_marks();
         let mut tiles = col().w_full().pb(8.0);
         let order: Vec<String> = m.ordered_projects().iter().map(|p| p.id.clone()).collect();
+        tiles = tiles.child(general_tile(s, k, t))
+            .child(row().key("rail-general-sep").w_full().px(12.0).py(2.0).child(el().grow(1.0).h(1.0).fill(t.border)));
         for (index, p) in m.ordered_projects().into_iter().enumerate() {
             let counts = m.project_counts(&p.id);
             let current = !s.general && s.project.as_deref() == Some(p.id.as_str());
@@ -751,7 +788,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                             rune::Key::Up | rune::Key::Down => {
                                 let ids = rail_order(&s.model);
                                 if !ids.is_empty() {
-                                    let current = s.focused_rail_project.as_deref().or(if s.general { None } else { s.project.as_deref() });
+                                    let current = s.focused_rail_project.as_deref().or(if s.general { Some(GENERAL_RAIL) } else { s.project.as_deref() });
                                     let at = current.and_then(|id| ids.iter().position(|v| v == id)).unwrap_or(0);
                                     let next = if ev.key == rune::Key::Up { at.saturating_sub(1) } else { (at + 1).min(ids.len() - 1) };
                                     s.focused_rail_project = Some(ids[next].clone());
@@ -761,9 +798,12 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                                 return true;
                             }
                             rune::Key::Enter => {
-                                if let Some(id) = s.focused_rail_project.clone().or_else(|| if s.general { None } else { s.project.clone() }) {
+                                if let Some(id) = s.focused_rail_project.clone().or_else(|| if s.general { Some(GENERAL_RAIL.to_owned()) } else { s.project.clone() }) {
                                     s.rail_hover.dismiss();
-                                    if !s.general && s.project.as_deref() == Some(id.as_str()) {
+                                    if id == GENERAL_RAIL {
+                                        app::show_general(s);
+                                        if s.model.selected().is_none() { tx.focus("composer", false); } else if app::AUTO_FOCUS { tx.focus_when_shown("composer", true); }
+                                    } else if !s.general && s.project.as_deref() == Some(id.as_str()) {
                                         crate::commands::run(s, "sidebar.step_back", tx);
                                     } else {
                                         app::press_project(s, id);
@@ -788,7 +828,12 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         if !s.left_open && (s.project_rail_focused || s.session_list_focused) { focus_edge(rail_col, t) } else { rail_col }
     });
     if let Some(pid) = hovered_open {
-        if let Some(p) = m.projects.get(&pid) {
+        if pid == GENERAL_RAIL {
+            let counts = m.general_counts();
+            let mut dummy = el().size(0.0, 0.0);
+            dummy = crate::rail_hover::wrap_tile(s, GENERAL_RAIL, "General", "", counts, dummy, k, t, layer);
+            let _ = dummy;
+        } else if let Some(p) = m.projects.get(&pid) {
             let counts = m.project_counts(&p.id);
             let mut dummy = el().size(0.0, 0.0);
             dummy = crate::rail_hover::wrap_tile(s, &p.id, &p.name, &p.path, counts, dummy, k, t, layer);
@@ -809,6 +854,8 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
 fn left_sidebar(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El {
     let pane = match s.left_tab {
         LeftTab::Sessions => sessions_pane(s, k, t, dark),
+        LeftTab::Files if s.general => unavailable_pane("General has no files", t),
+        LeftTab::Git if s.general => unavailable_pane("General has no git", t),
         LeftTab::Files => crate::panes::files_pane(s, k, t),
         LeftTab::Git => crate::scm::pane(s, k, t),
         LeftTab::Search => crate::find_files::pane(s, k, t),
@@ -818,6 +865,11 @@ fn left_sidebar(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El
         .child(sidebar_handle(s, t, window_w, true));
     if s.project_rail_focused || s.session_list_focused { side = focus_edge(side, t); }
     side
+}
+
+fn unavailable_pane(message: &'static str, t: &Tokens) -> El {
+    col().key("general-unavailable").w_full().h_full().min_h(0.0).items_center().justify_center()
+        .child(text(message).font(BASE).color(t.muted).key("general-unavailable-text"))
 }
 
 /// The focused sidebar's right edge: a solid 1 px `border.focus` line, no glow. Added last so it paints above the
@@ -908,7 +960,7 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                     previous_date_group = Some(group);
                     date_group_index += 1;
                 }
-                list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), None, k, t));
+                list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), None, general.then(|| crate::model::Model::general_agent_name(ses)), k, t));
             }
         }
         if !chats.is_empty() {
@@ -1160,17 +1212,24 @@ fn chat_row(s: &State, ses: &Session, selected: bool, t: &Tokens) -> El {
     let title = if ses.title.trim().is_empty() { "WhatsApp chat".to_owned() } else { ses.title.clone() };
     let at = ses.last_user.max(ses.updated).max(ses.created);
     let time = fmt::rel_time(at, s.now);
+    let detail_color = if focused { t.accent } else { t.muted };
     let id = ses.id.clone();
     let focus_id = ses.id.clone();
     let menu_id = ses.id.clone();
     let label = format!("{title}, WhatsApp chat{}", if time.is_empty() { String::new() } else { format!(", {time}") });
-    let mut r = row().key(ses.id.clone()).w_full().min_h(m::HEIGHT_COMPACT).px(m::SPACE_3).py(m::SPACE_1).gap(m::SPACE_2).center_y()
-        .radius(m::RADIUS_CONTROL).role("button").focusable(true).no_focus_ring().focus_selected(selected).label(label)
+    let title_line = row().w_full().h(20.0).gap(8.0).center_y()
         .child(el().w(16.0).center().child(glyph(&ic::SESSIONS, 14.0, t.muted)))
         .child(text(title).font(if selected { BASE_MED } else { BASE })
             .color(if focused { t.accent } else if selected { t.highlight } else { t.text })
-            .truncate().grow(1.0).shrink().min_w(0.0))
-        .child(text(time).font(META).color(if focused { t.accent } else { t.muted }))
+            .truncate().grow(1.0).shrink().min_w(0.0));
+    let detail_line = row().w_full().h(20.0).pl(24.0).gap(4.0).center_y()
+        .child(text(crate::model::Model::general_agent_name(ses)).font(META).color(detail_color)
+            .truncate().shrink().min_w(0.0).key(format!("row-agent-{}", ses.id)))
+        .child(el().grow(1.0))
+        .child(text(time).font(META).color(detail_color));
+    let mut r = col().key(ses.id.clone()).w_full().min_h(m::HEIGHT_TOUCH).px(m::SPACE_3).py(m::SPACE_1)
+        .radius(m::RADIUS_CONTROL).role("button").focusable(true).no_focus_ring().focus_selected(selected).label(label).hover_group()
+        .child(title_line).child(detail_line)
         .on_focus_change(move |s: &mut State, on, _| {
             if on { s.focused_session_row = Some(focus_id.clone()); }
             else if s.focused_session_row.as_deref() == Some(&focus_id) { s.focused_session_row = None; }
@@ -1186,13 +1245,16 @@ fn chat_row(s: &State, ses: &Session, selected: bool, t: &Tokens) -> El {
     r
 }
 
-fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, k: &Kit, t: &Tokens) -> El {
+fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, agent: Option<&str>, k: &Kit, t: &Tokens) -> El {
     let m = &s.model;
     let focused = s.session_list_focused && s.focused_session_row.as_deref().map_or(selected, |id| id == ses.id);
     let detail_color = if focused { t.accent } else { t.muted };
     let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
     let show_shells = show_running_shells(ses.running_shells, m.busy(&ses.id));
     let mut line2 = row().w_full().h(20.0).pl(24.0).gap(4.0).center_y();
+    if let Some(agent) = agent {
+        line2 = line2.child(text(agent).font(META).color(detail_color).truncate().shrink().min_w(0.0).key(format!("row-agent-{}", ses.id)));
+    }
     if let Some((label, linked)) = s.row_checkout(&ses.project_id, &ses.directory) {
         if linked { line2 = line2.child(glyph(&ic::WORKTREE, 12.0, detail_color).key(format!("row-worktree-{}", ses.id))); }
         line2 = line2.child(text(if linked { label } else { format!("⌥ {label}") }).font(META).color(detail_color).truncate().shrink().min_w(0.0));
@@ -1408,6 +1470,20 @@ fn group_box(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f32
 fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f32, layer: &mut Vec<El>) -> El {
     let Some(g) = s.layout.group(gid) else { return col(); };
     let focused = s.layout.is_focused(gid);
+    if s.general && g.active_tab().is_none() {
+        return col().key("general-empty").grow(1.0).w_full().min_h(0.0).items_center().justify_center().gap(6.0)
+            .child(glyph(&ic::DIAMOND, 16.0, t.muted))
+            .child(text("General").font(BASE).color(t.muted));
+    }
+    if s.general {
+        let unavailable = match g.active_tab() {
+            Some(Tab::File(_) | Tab::Diff(..) | Tab::DiffDoc(_)) => Some("General has no files"),
+            Some(Tab::History(_)) => Some("General has no git"),
+            Some(Tab::Terminal(_)) => Some("General has no terminal"),
+            _ => None,
+        };
+        if let Some(message) = unavailable { return unavailable_pane(message, t).grow(1.0); }
+    }
     let session_pane = |s: &State, id: &str, peer: Option<(u32, &crate::model::View)>, bottom: El| {
         let is_child = s.model.sessions.get(id).and_then(|x| x.parent_id.as_ref()).is_some();
         let heading = is_child.then(|| subagent_heading(s, id, t, window_w)).unwrap_or_else(|| el().h(0.0));
@@ -1648,7 +1724,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     let marker = |gid: u32, at: usize, t: &Tokens| {
         if s.strip_hint == Some((gid, at)) { el().key("drop-marker").mt(4.0).w(2.0).h(24.0).radius(1.0).fill(t.accent) } else { el().w(0.0).h(0.0) }
     };
-    if g.tabs.is_empty() || (focused && m.selected().is_none() && g.active.is_none()) {
+    if !s.general && (g.tabs.is_empty() || (focused && m.selected().is_none() && g.active.is_none())) {
         list = list.child(row().key("new-tab").w(220.0).h(STRIP_H).px(10.0).center_y().fill(t.canvas)
             .child(text("New session").font(BASE_MED).color(t.text)));
     }
@@ -4241,14 +4317,15 @@ fn clip(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_rail_order_is_the_projects_only() {
+    fn the_rail_order_puts_general_first_without_touching_projects() {
         let mut m = crate::model::Model::default();
         for (id, pos) in [("b", 1), ("a", 0)] {
             m.apply(&serde_json::json!({"type":"project.created", "data":{"id": id, "name": id, "position": pos}}));
         }
         let order = super::rail_order(&m);
-        assert_eq!(order, m.ordered_projects().iter().map(|p| p.id.clone()).collect::<Vec<_>>());
-        assert!(!order.iter().any(|id| id == super::GENERAL_RAIL));
+        assert_eq!(order[0], super::GENERAL_RAIL);
+        assert_eq!(&order[1..], m.ordered_projects().iter().map(|p| p.id.clone()).collect::<Vec<_>>().as_slice());
+        assert!(m.ordered_projects().iter().all(|p| p.id != super::GENERAL_RAIL), "General is never stored in project order");
     }
 
     use super::*;

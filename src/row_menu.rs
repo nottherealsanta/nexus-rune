@@ -57,7 +57,7 @@ pub fn open_session(s: &mut State, id: String, at: (f32, f32)) {
 
 /// Open the menu on a project tile: make it the current project without toggling the sidebar.
 pub fn open_project(s: &mut State, id: String, at: (f32, f32)) {
-    if s.project.as_deref() != Some(id.as_str()) { app::press_project(s, id.clone()); }
+    if (s.general && !s.is_phone()) || s.project.as_deref() != Some(id.as_str()) { app::press_project(s, id.clone()); }
     s.phone.sheet.reset();
     s.row_menu = Some(RowMenu { target: Target::Project(id), at });
 }
