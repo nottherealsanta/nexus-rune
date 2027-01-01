@@ -52,10 +52,10 @@ pub fn iphone() -> bool {
 pub fn iphone() -> bool { false }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub enum Page { #[default] Sessions, Manager, Settings, Conversation }
+pub enum Page { #[default] Sessions, Board, Manager, Settings, Conversation }
 
-/// The three tabs, in order.
-pub const TABS: [(Page, &str); 3] = [(Page::Sessions, "Sessions"), (Page::Manager, "Manager"), (Page::Settings, "Settings")];
+/// The four tabs, in order.
+pub const TABS: [(Page, &str); 4] = [(Page::Sessions, "Sessions"), (Page::Board, "Board"), (Page::Manager, "Manager"), (Page::Settings, "Settings")];
 
 /// The root tabs belong to the three sections, not to a conversation.
 pub fn tab_bar_visible(page: Page) -> bool { page != Page::Conversation }
@@ -596,6 +596,12 @@ pub struct Phone {
     pub scrolls: HashMap<String, f32>,
     /// The Sessions list's visible row and its place in the viewport, kept across pages.
     pub sessions_anchor: Option<ScrollAnchor>,
+    /// The Board list's visible row and its place in the viewport, kept across pages.
+    pub board_anchor: Option<ScrollAnchor>,
+    /// The New ticket sheet's project chooser is open.
+    pub ticket_project_menu: bool,
+    /// A conversation opened from a ticket returns to that ticket on Back.
+    pub from_ticket: bool,
     /// A conversation's kept offset, applied again once its rows are laid out: its windowed list
     /// mounts in that commit and would otherwise start at its end.
     pub restoring: Option<(String, f32)>,
@@ -609,13 +615,20 @@ pub struct Phone {
 pub fn root_scrolled(s: &mut State, page: Page, offset: f32, tx: &mut Tx) {
     s.phone.scrolls.insert(memory_key(&Route::Root(page)), offset);
     if page == Page::Sessions && route(s) == Route::Root(Page::Sessions) { s.phone.sessions_anchor = None; }
+    if page == Page::Board && route(s) == Route::Root(Page::Board) { s.phone.board_anchor = None; }
     tx.live_only();
 }
 
-fn capture_sessions_anchor(tx: &mut Tx) {
-    tx.read_anchor("sessions-rows", |s: &mut State, anchor, _| {
-        s.phone.sessions_anchor = anchor.map(|(key, y)| ScrollAnchor::from_viewport_offset(key, f64::from(y)));
-    });
+fn capture_anchors(s: &State, tx: &mut Tx) {
+    match route(s) {
+        Route::Root(Page::Sessions) => tx.read_anchor("sessions-rows", |s: &mut State, anchor, _| {
+            s.phone.sessions_anchor = anchor.map(|(key, y)| ScrollAnchor::from_viewport_offset(key, f64::from(y)));
+        }),
+        Route::Root(Page::Board) => tx.read_anchor("board-rows", |s: &mut State, anchor, _| {
+            s.phone.board_anchor = anchor.map(|(key, y)| ScrollAnchor::from_viewport_offset(key, f64::from(y)));
+        }),
+        _ => {}
+    }
 }
 
 /// A transcript scrolled: only a place above its end is kept, the end is followed.
@@ -651,7 +664,7 @@ const FLING: f32 = 500.0;
 
 /// What a page shows, enough to draw the one that Back returns to.
 #[derive(Clone, PartialEq, Debug)]
-pub enum Route { Root(Page), Settings(String), Conversation(Option<String>), Files { dir: String, path: Option<String> } }
+pub enum Route { Root(Page), Settings(String), Ticket(String), Conversation(Option<String>), Files { dir: String, path: Option<String> } }
 
 /// The page on top: its offset, the page under it, the dimming between them, and (reduced motion) a crossfade
 /// with an unseen probe that says when it is done. All are live: a frame of motion never rebuilds the view.
@@ -725,6 +738,7 @@ pub struct Moving {
 pub fn route(s: &State) -> Route {
     match s.phone.page {
         Page::Settings => s.phone.settings_page.clone().map_or(Route::Root(Page::Settings), Route::Settings),
+        Page::Board if s.board.panel.open => s.board.panel.id.clone().map_or(Route::Root(Page::Board), Route::Ticket),
         Page::Conversation if s.phone.files.open => Route::Files { dir: s.phone.files.dir.clone(), path: s.phone.files.path.clone() },
         Page::Conversation => Route::Conversation(s.model.selected().map(str::to_owned)),
         page => Route::Root(page),
@@ -743,19 +757,24 @@ pub fn back_route(s: &State) -> Option<Route> {
     Some(match route(s) {
         Route::Root(_) => return None,
         Route::Settings(_) => Route::Root(Page::Settings),
+        Route::Ticket(_) => Route::Root(Page::Board),
         Route::Files { dir, path: Some(_) } => Route::Files { dir, path: None },
         Route::Files { dir, .. } if !dir.is_empty() && f.query.text.trim().is_empty() => Route::Files { dir: parent_of(&dir), path: None },
         Route::Files { .. } => Route::Conversation(s.model.selected().map(str::to_owned)),
-        Route::Conversation(_) => parent_session(s).map_or(Route::Root(Page::Sessions), |p| Route::Conversation(Some(p))),
+        Route::Conversation(_) => parent_session(s).map_or_else(
+            || if s.phone.from_ticket && s.board.panel.open { match route_root_ticket(s) { Some(id) => Route::Ticket(id), None => Route::Root(Page::Sessions) } } else { Route::Root(Page::Sessions) },
+            |p| Route::Conversation(Some(p))),
     })
 }
+
+fn route_root_ticket(s: &State) -> Option<String> { s.board.panel.id.clone() }
 
 fn depth(s: &State) -> usize {
     let subagents = || std::iter::successors(parent_session(s), |p| parent_of_session(s, p)).take(32).count();
     match route(s) {
         Route::Root(_) => 0,
-        Route::Settings(_) => 1,
-        Route::Conversation(_) => 1 + subagents(),
+        Route::Settings(_) | Route::Ticket(_) => 1,
+        Route::Conversation(_) => 1 + subagents() + usize::from(s.phone.from_ticket),
         Route::Files { dir, path } => 2 + subagents() + dir.split('/').filter(|p| !p.is_empty()).count() + usize::from(path.is_some()),
     }
 }
@@ -774,7 +793,7 @@ pub fn finish(s: &mut State, tx: &mut Tx) {
 
 /// Run a navigation the user tapped: a deeper page slides in over the one it came from.
 pub fn push(s: &mut State, tx: &mut Tx, open: impl FnOnce(&mut State, &mut Tx)) {
-    if route(s) == Route::Root(Page::Sessions) { capture_sessions_anchor(tx); }
+    capture_anchors(s, tx);
     finish(s, tx);
     let before = depth(s);
     open(s, tx);
@@ -888,10 +907,20 @@ pub fn restore(s: &mut State, tx: &mut Tx) {
             }
             let anchor = if matches!(route, Route::Root(Page::Sessions)) {
                 s.phone.sessions_anchor.as_ref().filter(|a| sessions_anchor_valid(s, &a.key)).cloned()
+            } else if matches!(route, Route::Root(Page::Board)) {
+                s.phone.board_anchor.as_ref().filter(|a| board_anchor_valid(s, &a.key)).cloned()
             } else { None };
             if let Some(anchor) = anchor { tx.scroll_to_anchor(anchor); } else { tx.scroll_to_instant(key, 0.0, y); }
         }
     }
+}
+
+fn board_anchor_valid(s: &State, key: &str) -> bool {
+    if matches!(key, "b-needs" | "b-working" | "b-todo" | "b-done" | "b-show-all" | "board-empty") { return true; }
+    let Some(list) = s.board.list.as_deref() else { return false };
+    let (all, project) = crate::board::scope(s);
+    let c = crate::board::columns(list, all, project);
+    c.todo.iter().chain(c.progress.iter()).chain(c.done.iter()).any(|v| v["id"].as_str() == Some(key))
 }
 
 fn sessions_anchor_valid(s: &State, key: &str) -> bool {
@@ -906,8 +935,9 @@ fn sessions_anchor_valid(s: &State, key: &str) -> bool {
 /// The scroll viewport of a page, by the key the view gives it.
 pub fn scroll_key(route: &Route) -> Option<String> {
     Some(match route {
-        Route::Root(Page::Sessions | Page::Settings) => "list".into(),
+        Route::Root(Page::Sessions | Page::Settings | Page::Board) => "list".into(),
         Route::Settings(id) => format!("body-{id}"),
+        Route::Ticket(_) => "ticket-scroll".into(),
         Route::Files { dir, path: None } => format!("files-list-{dir}"),
         Route::Conversation(_) => "timeline".into(),
         _ => return None,
@@ -918,6 +948,7 @@ pub fn scroll_key(route: &Route) -> Option<String> {
 pub fn memory_key(route: &Route) -> String {
     match route {
         Route::Root(page) => format!("root-{page:?}"),
+        Route::Ticket(id) => format!("ticket-{id}"),
         Route::Conversation(id) => format!("timeline-{}", id.as_deref().unwrap_or_default()),
         other => scroll_key(other).unwrap_or_default(),
     }
@@ -930,7 +961,7 @@ pub fn scroll_to_top(s: &State, tx: &mut Tx) {
 
 /// A tab press: the tab already showing goes to its top.
 pub fn tab(s: &mut State, page: Page, tx: &mut Tx) {
-    if route(s) == Route::Root(Page::Sessions) && page != Page::Sessions { capture_sessions_anchor(tx); }
+    if matches!(route(s), Route::Root(_)) && route(s) != Route::Root(page) { capture_anchors(s, tx); }
     if route(s) == Route::Root(page) && s.phone.motion.moving.is_none() { return scroll_to_top(s, tx); }
     goto(s, page);
     restore(s, tx);
@@ -942,6 +973,7 @@ pub fn open(s: &mut State, id: String) {
     s.phone.motion.cancel();
     s.phone.files.open = false;
     s.phone.send_choice = false;
+    s.phone.from_ticket = false;
     crate::phone_device::impact(crate::phone_device::Impact::Light);
     if parent_of_session(s, &id).is_some_and(|p| s.model.selected() == Some(p.as_str())) { s.phone.parent_view = s.model.view.clone(); }
     crate::app::open_session(s, id);
@@ -958,6 +990,10 @@ pub fn back(s: &mut State) {
 
 fn back_now(s: &mut State) {
     s.phone.send_choice = false;
+    if s.phone.page == Page::Board && s.board.panel.open {
+        crate::board_panel::close(s);
+        return;
+    }
     if s.phone.page == Page::Settings && let Some(id) = s.phone.settings_page.take() {
         s.phone.scrolls.remove(&format!("body-{id}"));
         s.phone.under.settings = false;
@@ -971,7 +1007,15 @@ fn back_now(s: &mut State) {
     }
     match parent_session(s) {
         Some(p) => open(s, p),
+        None if s.phone.from_ticket && s.board.panel.open => {
+            s.phone.from_ticket = false;
+            crate::compose::leave_dictation(s);
+            crate::app::leave_timeline(s);
+            s.phone.page = Page::Board;
+            crate::board_panel::load_detail(s);
+        }
         None => {
+            s.phone.from_ticket = false;
             crate::compose::leave_dictation(s);
             crate::app::leave_timeline(s);
             s.phone.page = Page::Sessions;
@@ -995,6 +1039,8 @@ pub fn goto(s: &mut State, page: Page) {
     }
     s.phone.page = page;
     s.phone.settings_page = None;
+    if page != Page::Conversation { s.phone.from_ticket = false; }
+    if page == Page::Board { crate::board::load(s); }
     if page == Page::Manager { load_manager_status(s); }
     if page == Page::Settings {
         crate::settings::load(s);
@@ -1330,7 +1376,7 @@ mod tests {
     fn breakpoint_and_tabs() {
         assert!(is_phone(390.0) && is_phone(599.0));
         assert!(!is_phone(600.0) && !is_phone(1440.0) && !is_phone(0.0));
-        assert_eq!(TABS.map(|t| t.1), ["Sessions", "Manager", "Settings"]);
+        assert_eq!(TABS.map(|t| t.1), ["Sessions", "Board", "Manager", "Settings"]);
     }
 
     #[test]
@@ -1355,7 +1401,7 @@ mod tests {
 
     #[test]
     fn the_tab_bar_hides_in_a_conversation_and_the_shell_takes_the_inset() {
-        for p in [Page::Sessions, Page::Manager, Page::Settings] {
+        for p in [Page::Sessions, Page::Board, Page::Manager, Page::Settings] {
             assert!(tab_bar_visible(p));
             assert_eq!(shell_bottom_inset(p, 0.0, 34.0), 0.0);
         }

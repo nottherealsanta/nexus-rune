@@ -15,6 +15,8 @@ use crate::ui::{BASE, BASE_MED, META};
 
 const PAGE_TITLE: rune::TextStyle = rune::TextStyle::new(24.0, 400.0).lh(32.0);
 const DONE_PAGE: usize = 20;
+pub(crate) const EMPTY_BOARD_TEXT: &str =
+    "A ticket is work you hand to an agent. It keeps the goal, the progress and any question for you.";
 
 /// The board's data, scope and selection, remembered while the app runs.
 #[derive(Default)]
@@ -160,9 +162,30 @@ fn done_slice<'a>(done: &[&'a Value], show_all: bool) -> Vec<&'a Value> {
     }
 }
 
+/// Whether the board is the page on screen (desktop centre view or the phone's Board tab).
+pub(crate) fn visible(s: &State) -> bool {
+    s.centre == Centre::Board || (s.is_phone() && s.phone.page == crate::phone::Page::Board)
+}
+
+/// The scope the board shows: the desktop switch or, on the phone, Sessions' project switcher.
+pub(crate) fn scope(s: &State) -> (bool, Option<&str>) {
+    if s.is_phone() {
+        (s.phone.page == crate::phone::Page::Board && !s.general && s.phone.all_projects,
+         if s.general { None } else { s.project.as_deref() })
+    } else {
+        (s.board.all, s.project.as_deref())
+    }
+}
+
 /// `board.open`: show the board and read the current scope (or all projects when there is no project).
 pub fn open(s: &mut State) {
     if s.is_phone() {
+        crate::phone::goto(s, crate::phone::Page::Board);
+        crate::board_panel::close(s);
+        s.board.selected = None;
+        s.board.show_all_done = false;
+        s.model.bump();
+        load(s);
         return;
     }
     crate::board_panel::close(s);
@@ -195,19 +218,20 @@ pub fn toggle_show_all(s: &mut State) {
 }
 
 pub fn load(s: &mut State) {
-    if s.centre != Centre::Board {
+    if !visible(s) {
         return;
     }
     s.board.seq = s.board.seq.wrapping_add(1);
     let seq = s.board.seq;
-    let path = path(s.board.all, s.project.as_deref());
+    let (all, project) = scope(s);
+    let path = path(all, project);
     net::send_detailed(
         &s.handle,
         "GET",
         path,
         None,
         move |s: &mut State, r, _: &mut Tx| {
-            if s.centre != Centre::Board || s.board.seq != seq {
+            if !visible(s) || s.board.seq != seq {
                 return;
             }
             match r {
@@ -259,7 +283,7 @@ pub fn event(s: &mut State, e: &Value) {
     if e.get("type").and_then(Value::as_str) == Some("ticket.updated") {
         load_rail(s);
         crate::board_panel::event(s, e);
-        if s.centre == Centre::Board {
+        if visible(s) {
             load(s);
         }
     }
@@ -794,7 +818,7 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
                     .gap(14.0)
                     .items_center()
                     .child(
-                        text("A ticket is work you hand to an agent. It keeps the goal, the progress and any question for you.")
+                        text(EMPTY_BOARD_TEXT)
                             .font(BASE)
                             .color(t.secondary)
                             .wrap()
