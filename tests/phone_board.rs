@@ -22,6 +22,7 @@ struct Scenario {
     event_ms: Option<u64>,
     kind: &'static str,
     long: bool,
+    start_fails: bool,
 }
 
 struct Seen {
@@ -267,6 +268,10 @@ fn serve(mut conn: TcpStream, seen: Arc<Mutex<Seen>>) {
                 return;
             }
             ("POST", Some("start")) => {
+                if seen.lock().unwrap().scenario.start_fails {
+                    write_json(&mut conn, "500 Internal Server Error", r#"{"error":"The start failed."}"#);
+                    return;
+                }
                 let mut s = seen.lock().unwrap();
                 if let Some(d) = s.details.get_mut(&id) {
                     d["status"] = json!("in_progress");
@@ -445,13 +450,13 @@ fn send_back_without_text_is_refused_and_accept_sends_the_revision() {
 #[test]
 fn text_kept_after_an_error_and_an_event() {
     let script = board_then(r#",{"t":1.9,"type":"tap","key":"NEX-1"},{"t":3.2,"type":"tap","key":"board-panel-input-NEX-1"},{"t":3.4,"type":"type","text":"keep this text"},{"t":4.6,"type":"tap","key":"board-panel-send-answer"}"#);
-    let r = run("error-line", "390x844", "light", &script, "5.4", Scenario { kind: "main", answer_error_once: true, event_ms: None, long: false }, None);
+    let r = run("error-line", "390x844", "light", &script, "5.4", Scenario { kind: "main", answer_error_once: true, event_ms: None, long: false, start_fails: false }, None);
     assert!(r.keyed("failure"), "the error is on the failure line");
     assert!(r.has_text("Could not send the answer."), "{:?}", r.texts);
     assert!(r.has_text("keep this text"), "typed text stays after the error: {:?}", r.texts);
 
     let script = board_then(r#",{"t":1.9,"type":"tap","key":"NEX-1"},{"t":3.2,"type":"tap","key":"board-panel-input-NEX-1"},{"t":3.4,"type":"type","text":"keep this text"}"#);
-    let r = run("event-keeps-text", "390x844", "light", &script, "6.4", Scenario { kind: "main", answer_error_once: false, event_ms: Some(3600), long: false }, None);
+    let r = run("event-keeps-text", "390x844", "light", &script, "6.4", Scenario { kind: "main", answer_error_once: false, event_ms: Some(3600), long: false, start_fails: false }, None);
     assert!(r.count("GET", "/api/ticket/NEX-1") >= 2, "the event refetched the ticket");
     assert!(r.has_text("Updated while the ticket page was open."), "{:?}", r.texts);
     assert!(r.has_text("keep this text"), "typed text stays after the event: {:?}", r.texts);
@@ -473,6 +478,35 @@ fn new_ticket_sheet_creates_and_starts() {
     assert_eq!(body["title"], "Phone ticket");
     assert_eq!(body["goal"], "Do the phone thing");
     assert!(r.asked("POST", "/api/ticket/NEW-1/start"), "Create and start starts it");
+    assert!(r.keyed("ticket-header"), "the new ticket's page opens on the phone");
+}
+
+#[test]
+fn creating_a_ticket_on_the_phone_opens_its_page_and_back_returns_to_the_list() {
+    for (button, starts) in [("ticket-new-create", false), ("ticket-new-create-start", true)] {
+        let form = format!(r#",{{"t":1.8,"type":"tap","key":"board-new"}},{{"t":2.6,"type":"tap","key":"ticket-new-title"}},{{"t":2.8,"type":"type","text":"Phone ticket"}},{{"t":3.2,"type":"tap","key":"ticket-new-goal"}},{{"t":3.4,"type":"type","text":"Do the phone thing"}},{{"t":4.6,"type":"tap","key":"{button}"}}"#);
+        let r = run(&format!("phone-create-{button}"), "390x844", "light", &board_then(&form), "6.4", Scenario { kind: "main", ..Default::default() }, None);
+        assert_eq!(r.body("POST", "/api/ticket")["title"], "Phone ticket");
+        assert_eq!(r.asked("POST", "/api/ticket/NEW-1/start"), starts, "{button}: only Create and start starts the ticket");
+        assert!(r.keyed("ticket-header"), "{button}: the new ticket's page opens");
+        assert!(r.has_text("NEW-1") && r.has_text("Phone ticket"), "{button}: the page shows the new ticket");
+
+        let back = format!(r#"{form},{{"t":5.8,"type":"tap","key":"back"}}"#);
+        let r = run(&format!("phone-create-back-{button}"), "390x844", "light", &board_then(&back), "7.8", Scenario { kind: "main", ..Default::default() }, None);
+        assert!(r.keyed("NEW-1"), "{button}: Back returns to the list with the new ticket");
+        assert!(!r.keyed("ticket-header"), "{button}: Back left the ticket page");
+    }
+}
+
+#[test]
+fn a_failed_start_opens_the_new_ticket_and_shows_the_error() {
+    let script = board_then(r#",{"t":1.8,"type":"tap","key":"board-new"},{"t":2.6,"type":"tap","key":"ticket-new-title"},{"t":2.8,"type":"type","text":"Phone ticket"},{"t":4.6,"type":"tap","key":"ticket-new-create-start"}"#);
+    let r = run("phone-create-start-error", "390x844", "light", &script, "6.8", Scenario { kind: "main", start_fails: true, ..Default::default() }, None);
+    assert_eq!(r.body("POST", "/api/ticket")["title"], "Phone ticket");
+    assert!(r.asked("POST", "/api/ticket/NEW-1/start"), "Create and start tried to start it");
+    assert!(r.keyed("ticket-header"), "the created ticket's page stays open");
+    assert!(r.keyed("failure"), "the start error is on the failure line");
+    assert!(r.has_text("was created but not started"), "{:?}", r.texts);
 }
 
 #[test]

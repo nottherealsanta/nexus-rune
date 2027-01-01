@@ -132,11 +132,10 @@ pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
 }
 
 /// Close the dialog, show the new ticket selected on the board, and switch to All projects when
-/// the current scope hides it.
+/// the current scope hides it. On the phone the new ticket's page opens over the list.
 fn finish_create(s: &mut State, id: &str, project_id: Option<&str>) {
     s.ticket_new = TicketNew::default();
     if s.is_phone() {
-        crate::board_panel::close(s);
         s.phone.page = crate::phone::Page::Board;
         let hidden = if s.general { project_id.is_some() } else if s.phone.all_projects { false } else { s.project.as_deref() != project_id };
         if hidden {
@@ -157,6 +156,9 @@ fn finish_create(s: &mut State, id: &str, project_id: Option<&str>) {
     s.model.bump();
     crate::board::load(s);
     crate::board::load_rail(s);
+    if s.is_phone() {
+        crate::board_panel::open_ticket(s, id);
+    }
 }
 
 fn start_ticket(s: &mut State, id: String) {
@@ -168,6 +170,10 @@ fn start_ticket(s: &mut State, id: String) {
                 crate::board::load_rail(s);
             }
             Err(e) => {
+                if s.is_phone() && !(s.board.panel.open && s.board.panel.id.as_deref() == Some(id.as_str())) {
+                    s.phone.page = crate::phone::Page::Board;
+                    crate::board_panel::open_ticket(s, &id);
+                }
                 s.notice = Some(format!("Ticket {id} was created but not started: {}", e.message));
                 crate::board::load(s);
             }
