@@ -346,6 +346,8 @@ struct TurnMeta {
     diags: Vec<(String, String, Tone, Option<i64>)>,
     /// The status glyph a folded band shows.
     glyph: &'static str,
+    /// The code changed after the newest recorded checks.
+    code_changed: bool,
 }
 
 fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy: bool, name: &dyn Fn(&str) -> String) -> TurnMeta {
@@ -398,6 +400,7 @@ fn turn_meta(msgs: &[Message], starts: &[usize], n: usize, turns: &[Turn], busy:
         unknown,
         duration: end_time - msgs[start].created,
         finished: group.last().and_then(|t| t.finished),
+        code_changed: group.iter().rev().find_map(|t| t.code_changed).unwrap_or(false),
         running: busy && last,
         effort,
         speed: (speed_time > 0.0).then(|| speed_tokens as f64 / speed_time),
@@ -444,6 +447,7 @@ fn turn_details(m: &TurnMeta) -> Vec<String> {
     if let Some(speed) = m.speed {
         details.push(format!("Speed: {:.0} tok/s", speed));
     }
+    if m.code_changed { details.push(crate::status::CODE_CHANGED.to_owned()); }
     details
 }
 

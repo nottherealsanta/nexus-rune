@@ -1,4 +1,4 @@
-//! Core's disk-space state (`/api/info` `disk`, `disk.space`).
+//! Core's disk-space state (`/api/info` `disk`, `disk.space`) and whether the code changed after a turn's checks.
 
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Dialog, Kit};
@@ -11,6 +11,16 @@ use crate::phone_parts::glyph;
 use crate::phone_style as style;
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META};
+
+/// The turn-details line for [`code_changed`]. The checks themselves are not shown.
+pub const CODE_CHANGED: &str = "Code changed since checks ran";
+
+/// Whether the code changed after a turn's recorded checks (`checks` in turn summaries,
+/// `session.checks`); `None` without a record.
+pub fn code_changed(v: &Value) -> Option<bool> {
+    v.get("status")?;
+    Some(v["checks"].as_array()?.iter().any(|c| c["stale"].as_bool() == Some(true)))
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Disk {

@@ -6701,20 +6701,22 @@ mod footer_details_tests {
     }
 
     #[test]
-    fn a_turn_whose_summary_carries_checks_shows_none_in_its_footer_or_details() {
+    fn recorded_checks_show_only_that_the_code_changed_and_only_in_the_details() {
         let failed: Vec<serde_json::Value> = (0..11).map(|i| serde_json::json!({
             "name": if i == 0 { "cargo check" } else { "check" },
             "also": ["fmt"], "result": if i == 0 { "failed" } else { "passed" }, "reason": if i == 0 { "exit 101" } else { "" },
             "command": "cargo check", "directory": "/r", "commit": "9f2c000011112222", "dirty": true,
             "finished": 111.0, "stale": i == 0
         })).collect();
-        for checks in [
-            serde_json::json!({"status": "ran", "checks": failed}),
-            serde_json::json!({"status": "none", "checks": []}),
+        for (checks, changed) in [
+            (serde_json::json!({"status": "ran", "checks": failed}), true),
+            (serde_json::json!({"status": "ran", "checks": failed[1..]}), false),
+            (serde_json::json!({"status": "none", "checks": []}), false),
         ] {
             let mut rt = turn_with_checks(checks);
             let footer = texts(&rt);
             assert!(footer.iter().any(|x| x.starts_with("x/m · 2.0Ki · 100o · 10r · 50%c · 12s")), "time and cost still show: {footer:?}");
+            assert!(!footer.iter().any(|x| x.to_lowercase().contains("check") || x.contains("changed since")), "{footer:?}");
             rt.click("turn-details:footer:s:1-trigger");
             rt.frame(0.1);
             let shown = texts(&rt);
@@ -6722,7 +6724,8 @@ mod footer_details_tests {
             assert!(shown.iter().any(|x| x == "Reasoning: 10 tokens"), "{shown:?}");
             assert!(shown.iter().any(|x| x == "Cached input: 1.0K tokens (50%)"), "{shown:?}");
             assert!(shown.iter().any(|x| x == "Speed: 10 tok/s"), "{shown:?}");
-            for what in ["check", "failed", "passed", "+", "changed since", "$ ", "in /r", "commit "] {
+            assert_eq!(shown.iter().any(|x| x == "Code changed since checks ran"), changed, "{shown:?}");
+            for what in ["cargo check", "no checks", "failed", "passed", "+", "$ ", "in /r", "commit "] {
                 assert!(!shown.iter().any(|x| x.to_lowercase().contains(what)), "{what}: {shown:?}");
             }
         }
