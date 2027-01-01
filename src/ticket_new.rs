@@ -254,6 +254,14 @@ fn label(t: &Tokens, words: &'static str) -> El {
     text(words).font(META).color(t.secondary)
 }
 
+fn field(t: &Tokens, words: &'static str, control: El) -> El {
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(label(t, words))
+        .child(control)
+}
+
 fn worktree_checkbox(s: &State, t: &Tokens) -> El {
     let on = s.ticket_new.worktree;
     let tint = if on { t.violet } else { t.faint };
@@ -319,14 +327,11 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     let mut body = col()
         .w_full()
         .px(16.0)
-        .pb(4.0)
-        .gap(6.0)
-        .child(label(t, "Title"))
-        .child(title_input)
-        .child(label(t, "What should be done?"))
-        .child(goal_input)
-        .child(label(t, "Project"))
-        .child(trigger);
+        .pb(16.0)
+        .gap(16.0)
+        .child(field(t, "Title", title_input))
+        .child(field(t, "What should be done?", goal_input))
+        .child(field(t, "Project", trigger));
     if s.ticket_new.project.is_some() {
         body = body.child(worktree_checkbox(s, t));
     }

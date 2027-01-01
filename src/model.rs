@@ -356,8 +356,8 @@ pub struct Turn {
     /// The turn's error (kind, message, HTTP status) and whether it was recovered after a restart.
     pub error: Option<(String, String, Option<u64>)>,
     pub recovered: bool,
-    /// What Core saw run (root sessions); `None` from a Core without it.
-    pub checks: Option<crate::status::Checks>,
+    /// The code changed after a check Core recorded; `None` from a turn without recorded checks.
+    pub code_changed: Option<bool>,
 }
 
 fn usage_of(v: &Value) -> Option<Usage> {
@@ -376,7 +376,7 @@ pub fn turn_of(v: &Value) -> Turn {
         start_seq: v.get("start_seq").and_then(Value::as_i64).unwrap_or(0),
         error: v.get("error").filter(|e| e.is_object()).map(|e| (s(e, "kind"), s(e, "message"), e.get("status").and_then(Value::as_u64))),
         recovered: v.get("recovery").and_then(Value::as_str) == Some("done"),
-        checks: v.get("checks").and_then(crate::status::checks_of),
+        code_changed: v.get("checks").and_then(crate::status::code_changed),
         requests: v["requests"].as_array().into_iter().flatten().map(|r| Request {
             model: s(r, "model"),
             effort: opt(r, "effort"),
@@ -1043,7 +1043,7 @@ impl Model {
                 let id = s(&d, "turn_id");
                 let Some(turn) = self.view.as_mut().filter(|v| Some(v.session_id.as_str()) == sid.as_deref())
                     .and_then(|v| v.turns.iter_mut().find(|t| t.id == id)) else { return Applied::Applied };
-                turn.checks = crate::status::checks_of(&d["checks"]);
+                turn.code_changed = crate::status::code_changed(&d["checks"]);
             }
             "turn.summary" => {
                 let t = turn_of(&d);

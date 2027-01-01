@@ -2821,6 +2821,62 @@ fn run_client_at(name: &str, size: &str, session: Option<&str>, script: Option<&
 
 /// The ticket board fixture (`interface/scenarios/tickets.json`), plus extra Done tickets so the
 /// 20-item limit and Show all are visible in screenshots.
+const NEX_DONE_TITLES: [&str; 25] = [
+    "Collapse duplicate session events before storing them",
+    "Keep the composer draft when switching projects",
+    "Show the worktree branch beside the sidebar session",
+    "Retry a refused continue once with its reason",
+    "Tighten spacing in the context usage popover",
+    "Read the provider model list from the local cache",
+    "Keep archived sessions out of the default search",
+    "Restore scroll position after the timeline compacts",
+    "Load ticket pictures lazily in the panel",
+    "Clip long tool output in the collapsed activity group",
+    "Make the command palette filter by recent use",
+    "Recover a turn interrupted by a Core restart",
+    "Show the current branch in the file view header",
+    "Preserve markdown tables in copied messages",
+    "Stop the place that travelled with the editor",
+    "Group repeated shell calls into one activity row",
+    "Open child sessions from the inspector list",
+    "Keep the file tree expanded across reloads",
+    "Show a clear message when the Core is offline",
+    "Add keyboard focus to the waiting question card",
+    "Remove the unused provider icon from the status bar",
+    "Avoid a flicker when the Manager starts speaking",
+    "Render mermaid diagrams in session summaries",
+    "Keep the selected model when an agent changes",
+    "Debounce the settings search without dropping keys",
+];
+
+const GEN_DONE_TITLES: [&str; 25] = [
+    "Write the release checklist for the desktop build",
+    "Decide which projects join the ticket trial",
+    "Review the storage format before the migration",
+    "Add a screenshot check for the settings modal",
+    "Document the pairing flow for the phone client",
+    "Measure startup time with a warm font cache",
+    "Replace the old download badge wording",
+    "Test the updater against a slower Core",
+    "Clarify the worktree cleanup policy in the guide",
+    "Check the new theme tokens in both modes",
+    "Collect feedback on the Manager voice control",
+    "Plan the retention window for session events",
+    "Retire the Python Core reference path",
+    "Verify ticket files survive a hand edit",
+    "Make the iOS build script fail on a missing profile",
+    "Copy edited messages without trailing whitespace",
+    "Handle a lost connection while typing an answer",
+    "Check scrollbars in high contrast mode",
+    "Remove dead test fixtures from the repository",
+    "Record the porting decision for the tickets panel",
+    "Keep the compact rail readable at 1024 px",
+    "Sort project choices by recent activity",
+    "Show the model effort in the agent settings row",
+    "Confirm the phone layout uses the board state",
+    "Archive the old visual review notes",
+];
+
 fn board_body(path: &str, d: &Deleted) -> Option<String> {
     use serde_json::{Value, json};
     if path.split('?').next() == Some("/api/ticket") {
@@ -2831,14 +2887,14 @@ fn board_body(path: &str, d: &Deleted) -> Option<String> {
         let mut list = fixture["tickets"].as_array().unwrap().clone();
         for i in 0..25 {
             list.push(json!({
-                "id": format!("GEN-{}", 100 + i), "title": format!("Finished ticket report {i}"), "project_id": null, "project_name": null,
+                "id": format!("GEN-{}", 100 + i), "title": GEN_DONE_TITLES[i], "project_id": null, "project_name": null,
                 "status": "done", "needs_you": null, "now": "Merged and documented.", "checks": {"done": 1, "total": 1},
                 "session": null, "worktree": null, "branch": null, "plan": null, "agent": null, "model": null,
                 "effort": null, "run_in": "checkout", "created": 1798000000.0 + i as f64,
                 "updated": 1798900000.0 + i as f64, "done_at": 1798900000.0 + i as f64, "revision": "r", "error": null
             }));
             list.push(json!({
-                "id": format!("NEX-{}", 200 + i), "title": format!("Finished nexus ticket {i}"), "project_id": "p1", "project_name": "nexus",
+                "id": format!("NEX-{}", 200 + i), "title": NEX_DONE_TITLES[i], "project_id": "p1", "project_name": "nexus",
                 "status": "done", "needs_you": null, "now": "Merged and documented.", "checks": {"done": 1, "total": 1},
                 "session": null, "worktree": null, "branch": null, "plan": null, "agent": null, "model": null,
                 "effort": null, "run_in": "checkout", "created": 1798000000.0 + i as f64,

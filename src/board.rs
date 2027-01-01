@@ -354,6 +354,61 @@ pub fn key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     }
 }
 
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+fn day_label(secs: f64) -> String {
+    if !(secs.is_finite() && secs > 0.0) {
+        return String::new();
+    }
+    let Some((y, m, d)) = crate::fmt::local_ymd(secs) else {
+        return String::new();
+    };
+    let Some(month) = MONTHS.get(m.saturating_sub(1) as usize) else {
+        return String::new();
+    };
+    let now = crate::fmt::now();
+    let same_year = crate::fmt::local_ymd(now).map(|(ny, ..)| ny) == Some(y);
+    if same_year {
+        format!("{d} {month}")
+    } else {
+        format!("{d} {month} {y}")
+    }
+}
+
+fn waited_label(asked: f64) -> String {
+    if !(asked.is_finite() && asked > 0.0) {
+        return String::new();
+    }
+    let d = (crate::fmt::now() - asked).max(0.0);
+    if d < 60.0 {
+        "now".into()
+    } else if d < 3600.0 {
+        format!("{} m", (d / 60.0).round().max(1.0) as u64)
+    } else if d < 86400.0 {
+        format!("{} h", (d / 3600.0).round().max(1.0) as u64)
+    } else if d < 86400.0 * 14.0 {
+        format!("{} d", (d / 86400.0).round().max(1.0) as u64)
+    } else {
+        format!("{} w", (d / 604800.0).round().max(1.0) as u64)
+    }
+}
+
+fn kind_label(kind: &str) -> &'static str {
+    match kind {
+        "decision" => "Decision",
+        "review" => "Review",
+        "blocked" => "Blocked",
+        "session" => "In session",
+        _ => "Needs you",
+    }
+}
+
+fn open_card(s: &mut State, id: &str, tx: &mut Tx) {
+    s.board.selected = Some(id.to_owned());
+    crate::board_panel::open_ticket(s, id);
+    tx.focus("board-list", tx.by_keys());
+}
+
 fn card(s: &State, t: &Tokens, v: &Value) -> El {
     let id = v["id"].as_str().unwrap_or_default();
     let title = v["title"]
@@ -394,7 +449,17 @@ fn card(s: &State, t: &Tokens, v: &Value) -> El {
             t.secondary,
         )
     };
-    let mut top = row().w_full().gap(6.0).center_y().child(
+    let mut top = row().w_full().gap(6.0).center_y();
+    if let Some(n) = needs {
+        let kind = n["kind"].as_str().unwrap_or("");
+        top = top.child(
+            text(kind_label(kind).to_owned())
+                .font(META)
+                .color(t.warning)
+                .shrink(),
+        );
+    }
+    top = top.child(
         text(meta)
             .font(META)
             .color(t.muted)
@@ -403,23 +468,13 @@ fn card(s: &State, t: &Tokens, v: &Value) -> El {
             .shrink()
             .min_w(0.0),
     );
-    if needs.is_some() {
-        top = top.child(
-            row()
-                .gap(3.0)
-                .center_y()
-                .child(text("◆").font(META).color(t.warning))
-                .child(text("Needs you").font(META).color(t.warning)),
-        );
-    }
-    if busy {
-        top = top.child(
-            row()
-                .gap(3.0)
-                .center_y()
-                .child(text("●").font(META).color(t.info))
-                .child(text("Running").font(META).color(t.info)),
-        );
+    if let Some(n) = needs {
+        let wait = n["asked"].as_f64().map(waited_label).unwrap_or_default();
+        if !wait.is_empty() {
+            top = top.child(text(wait).font(META).color(t.muted).shrink());
+        }
+    } else if busy {
+        top = top.child(text("Running").font(META).color(t.info).shrink());
     }
     let checks = v["checks"]["total"].as_u64().unwrap_or(0);
     let mut body_col = col()
@@ -433,12 +488,13 @@ fn card(s: &State, t: &Tokens, v: &Value) -> El {
                 .color(t.text)
                 .wrap()
                 .max_lines(2),
-        )
-        .child(text(body.0).font(BASE).color(body.1).wrap().max_lines(2));
+        );
+    if !body.0.trim().is_empty() {
+        body_col = body_col.child(text(body.0).font(BASE).color(body.1).wrap().max_lines(2));
+    }
     if checks > 0 {
         let done = v["checks"]["done"].as_u64().unwrap_or(0);
-        let color = if done >= checks { t.success } else { t.muted };
-        body_col = body_col.child(text(format!("✓ {done}/{checks}")).font(META).color(color));
+        body_col = body_col.child(text(format!("{done}/{checks}")).font(META).color(t.muted));
     }
     let label = format!(
         "{title}, {id}{}{}",
@@ -446,7 +502,7 @@ fn card(s: &State, t: &Tokens, v: &Value) -> El {
         if busy { ", running" } else { "" }
     );
     let id_owned = id.to_owned();
-    let card = el()
+    let base = el()
         .key(format!("board-card-{id}"))
         .w_full()
         .radius(6.0)
@@ -458,66 +514,230 @@ fn card(s: &State, t: &Tokens, v: &Value) -> El {
         .focusable(true)
         .no_focus_ring()
         .focus_selected(selected)
-        .on_press(move |s: &mut State, tx: &mut Tx| {
-            s.board.selected = Some(id_owned.clone());
-            crate::board_panel::open_ticket(s, &id_owned);
-            tx.focus("board-list", tx.by_keys());
-        });
+        .on_press(move |s: &mut State, tx: &mut Tx| open_card(s, &id_owned, tx));
     if selected {
-        card.fill(t.row_selected)
+        base.fill(t.row_selected)
+    } else if needs.is_some() {
+        base.fill(t.panel).hover_fill(t.hover)
     } else {
-        card.fill(t.panel).hover_fill(t.hover)
+        base.border(1.0, t.border).fill(rune::Color::TRANSPARENT).hover_fill(t.hover)
     }
 }
 
-fn column(key: &'static str, label: &str, cards: &[&Value], s: &State, t: &Tokens) -> El {
-    let mut content = col()
-        .key(format!("board-content-{key}"))
+fn done_row(s: &State, t: &Tokens, v: &Value) -> El {
+    let id = v["id"].as_str().unwrap_or_default();
+    let title = v["title"]
+        .as_str()
+        .filter(|x| !x.trim().is_empty())
+        .unwrap_or("Untitled");
+    let selected = s.board.selected.as_deref() == Some(id);
+    let at = v["done_at"]
+        .as_f64()
+        .unwrap_or_else(|| v["updated"].as_f64().unwrap_or(0.0));
+    let date = day_label(at);
+    let mut line = row()
+        .w_full()
+        .min_h(28.0)
+        .gap(8.0)
+        .center_y()
+        .px(10.0)
+        .py(4.0)
+        .radius(6.0)
+        .child(
+            text(title.to_owned())
+                .font(BASE)
+                .color(if selected { t.text } else { t.secondary })
+                .truncate()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        );
+    if !date.is_empty() {
+        line = line.child(text(date.clone()).font(META).color(t.muted).shrink());
+    }
+    let label = if date.is_empty() {
+        format!("{title}, {id}, done")
+    } else {
+        format!("{title}, {id}, done {date}")
+    };
+    let id_owned = id.to_owned();
+    let base = el()
+        .key(format!("board-card-{id}"))
+        .w_full()
+        .role("button")
+        .label(label)
+        .child(line)
+        .focusable(true)
+        .no_focus_ring()
+        .focus_selected(selected)
+        .on_press(move |s: &mut State, tx: &mut Tx| open_card(s, &id_owned, tx));
+    if selected {
+        base.fill(t.row_selected)
+    } else {
+        base.hover_fill(t.hover)
+    }
+}
+
+fn heading_row(key: &str, label: &str, count: usize, t: &Tokens, strong: bool) -> El {
+    row()
+        .key(format!("board-heading-{key}"))
         .w_full()
         .gap(6.0)
-        .justify_start();
-    if cards.is_empty() {
-        content = content.child(
-            text(format!("No tickets in {label}"))
-                .font(META)
-                .color(t.muted)
-                .py(8.0)
-                .key(format!("board-empty-{key}")),
-        );
-    } else {
-        for v in cards {
-            content = content.child(card(s, t, v));
-        }
-    }
-    let list = col()
+        .center_y()
+        .px(10.0)
+        .child(
+            text(label.to_owned())
+                .font(BASE_MED)
+                .color(if strong { t.text } else { t.secondary })
+                .shrink(),
+        )
+        .child(text(count.to_string()).font(META).color(t.muted).shrink())
+}
+
+fn empty_line(key: &str, label: &str, t: &Tokens) -> El {
+    text(format!("No tickets in {label}"))
+        .font(META)
+        .color(t.muted)
+        .px(10.0)
+        .py(4.0)
+        .key(format!("board-empty-{key}"))
+}
+
+fn scroll_list(key: &str, content: El, t: &Tokens) -> El {
+    col()
         .key(format!("board-list-{key}"))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .child(content)
-        .scroll_bar_styled(crate::theme::scroll_style(t));
+        .scroll_bar_styled(crate::theme::scroll_style(t))
+}
+
+fn column_shell(key: &'static str, label: &str, count: usize, grow: f32, content: El, t: &Tokens) -> El {
     col()
         .key(format!("board-col-{key}"))
-        .grow(1.0)
+        .grow(grow)
         .shrink()
         .min_w(0.0)
         .min_h(0.0)
         .h_full()
         .gap(8.0)
         .justify_start()
-        .child(
-            text(label.to_owned())
-                .font(BASE_MED)
-                .color(t.secondary)
-                .px(2.0),
-        )
-        .child(list)
+        .child(heading_row(key, label, count, t, true))
+        .child(scroll_list(key, content, t))
+}
+
+fn column(key: &'static str, label: &str, cards: &[&Value], s: &State, t: &Tokens) -> El {
+    if key == "progress" {
+        let needs: Vec<&Value> = cards
+            .iter()
+            .filter(|v| needs_you(v).is_some())
+            .copied()
+            .collect();
+        let working: Vec<&Value> = cards
+            .iter()
+            .filter(|v| needs_you(v).is_none())
+            .copied()
+            .collect();
+        let mut content = col()
+            .key(format!("board-content-{key}"))
+            .w_full()
+            .gap(18.0)
+            .justify_start();
+        if needs.is_empty() && working.is_empty() {
+            content = content.child(empty_line(key, label, t));
+        } else {
+            if !needs.is_empty() {
+                let mut group = col()
+                    .key("board-group-needs")
+                    .w_full()
+                    .gap(6.0)
+                    .child(heading_row("needs", "Needs you", needs.len(), t, false));
+                for v in needs {
+                    group = group.child(card(s, t, v));
+                }
+                content = content.child(group);
+            }
+            if !working.is_empty() {
+                let mut group = col()
+                    .key("board-group-working")
+                    .w_full()
+                    .gap(6.0)
+                    .child(heading_row("working", "Working", working.len(), t, false));
+                for v in working {
+                    group = group.child(card(s, t, v));
+                }
+                content = content.child(group);
+            }
+        }
+        return column_shell(key, label, cards.len(), 1.3, content, t);
+    }
+    let visible: Vec<&Value> = if key == "done" {
+        done_slice(cards, s.board.show_all_done)
+    } else {
+        cards.to_vec()
+    };
+    let mut content = col()
+        .key(format!("board-content-{key}"))
+        .w_full()
+        .gap(if key == "done" { 2.0 } else { 6.0 })
+        .justify_start();
+    if cards.is_empty() {
+        content = content.child(empty_line(key, label, t));
+    } else {
+        for v in &visible {
+            content = content.child(if key == "done" { done_row(s, t, v) } else { card(s, t, v) });
+        }
+    }
+    if key == "done" && !s.board.show_all_done && cards.len() > DONE_PAGE {
+        let show = el()
+            .key("board-show-all")
+            .w_full()
+            .h(28.0)
+            .px(10.0)
+            .radius(6.0)
+            .role("button")
+            .label("Show all tickets")
+            .hover_fill(t.hover)
+            .child(text("Show all").font(BASE_MED).color(t.secondary))
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                toggle_show_all(s);
+                tx.focus("board-list", tx.by_keys());
+            });
+        content = content.child(show);
+    }
+    column_shell(key, label, cards.len(), 1.0, content, t)
+}
+
+fn new_ticket_button(key: &str, t: &Tokens) -> El {
+    el()
+        .key(key.to_owned())
+        .h(30.0)
+        .px(12.0)
+        .w_fit()
+        .center()
+        .radius(8.0)
+        .role("button")
+        .label("New ticket")
+        .fill(t.panel)
+        .border(1.0, t.border)
+        .hover_fill(t.raised)
+        .child(text("New ticket").font(BASE).color(t.text))
+        .on_press(|s: &mut State, tx: &mut Tx| crate::ticket_new::open(s, tx))
 }
 
 /// The Board centre view.
 pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>) -> El {
-    let mut switch = row().key("board-scope").gap(2.0).shrink();
+    let mut switch = row()
+        .key("board-scope")
+        .h(30.0)
+        .shrink()
+        .padding(2.0)
+        .gap(2.0)
+        .radius(8.0)
+        .fill(t.panel)
+        .border(1.0, t.border);
     for (all, label, key) in [
         (false, "This project", "board-scope-project"),
         (true, "All projects", "board-scope-all"),
@@ -525,9 +745,9 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
         let on = s.board.all == all;
         let mut b = el()
             .key(key)
-            .h(28.0)
+            .h(26.0)
             .px(10.0)
-            .radius(4.0)
+            .radius(6.0)
             .center()
             .role("button")
             .label(label.to_owned())
@@ -547,22 +767,14 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
         };
         switch = switch.child(b);
     }
-    let new_ticket = el()
-        .key("board-new-ticket")
-        .h(28.0)
-        .px(10.0)
-        .radius(4.0)
-        .center()
-        .role("button")
-        .label("New ticket")
-        .fill(t.accent)
-        .hover_fill(t.accent)
-        .child(text("New ticket").font(BASE_MED).color(t.on_accent))
-        .on_press(|s: &mut State, tx: &mut Tx| crate::ticket_new::open(s, tx));
-    let header = row()
+    let board_empty = s.board.list.as_deref().is_some_and(|list| {
+        let cols = columns(list, s.board.all, s.project.as_deref());
+        cols.todo.is_empty() && cols.progress.is_empty() && cols.done.is_empty()
+    });
+    let mut header = row()
         .key("board-header")
         .w_full()
-        .px(20.0)
+        .px(30.0)
         .pt(14.0)
         .pb(10.0)
         .center_y()
@@ -574,9 +786,11 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0),
-        )
-        .child(new_ticket)
-        .child(switch);
+        );
+    if !board_empty {
+        header = header.child(new_ticket_button("board-new-ticket", t));
+    }
+    header = header.child(switch);
     let mut body = col().w_full().grow(1.0).shrink().min_h(0.0).justify_start();
     if s.board.unavailable {
         body = body.center().child(
@@ -595,75 +809,73 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
         );
     } else if let Some(list) = s.board.list.as_deref() {
         let cols = columns(list, s.board.all, s.project.as_deref());
-        let done = done_slice(&cols.done, s.board.show_all_done);
-        let done_refs: Vec<&Value> = done;
-        let mut cols_row = row()
-            .key("board-columns")
-            .w_full()
-            .grow(1.0)
-            .shrink()
-            .min_h(0.0)
-            .gap(12.0)
-            .px(20.0)
-            .pb(16.0)
-            .items_stretch()
-            .child(column("todo", "To do", &cols.todo, s, t))
-            .child(column("progress", "In progress", &cols.progress, s, t));
-        let mut done_col = column("done", "Done", &done_refs, s, t);
-        if !s.board.show_all_done && cols.done.len() > DONE_PAGE {
-            let show = el()
-                .key("board-show-all")
-                .w_full()
-                .h(28.0)
-                .center()
-                .radius(4.0)
-                .role("button")
-                .label("Show all tickets")
-                .hover_fill(t.hover)
-                .child(text("Show all").font(BASE_MED).color(t.accent))
-                .on_press(|s: &mut State, tx: &mut Tx| {
-                    toggle_show_all(s);
-                    tx.focus("board-list", true);
-                });
-            done_col = done_col.child(show);
-        }
-        cols_row = cols_row.child(done_col);
-        if s.board.panel.open {
-            let side_by_side = w - crate::board_panel::PANEL_W >= 720.0;
-            let panel = crate::board_panel::view(s, k, t, h, layer);
-            if side_by_side {
-                body = body.child(
-                    row()
-                        .key("board-body")
-                        .w_full()
-                        .grow(1.0)
-                        .shrink()
-                        .min_h(0.0)
-                        .items_stretch()
-                        .child(cols_row.grow(1.0).shrink().min_w(0.0))
-                        .child(panel),
-                );
-            } else {
-                let x = (w - crate::board_panel::PANEL_W).max(0.0);
-                body = body.child(
-                    row()
-                        .key("board-body")
-                        .w_full()
-                        .grow(1.0)
-                        .shrink()
-                        .min_h(0.0)
-                        .items_stretch()
-                        .child(cols_row)
-                        .child(
-                            panel
-                                .absolute(x, 0.0)
-                                .shadow(10.0, 28.0, rune::Color::BLACK.alpha(0.28))
-                                .paint_order(1),
-                        ),
-                );
-            }
+        if cols.todo.is_empty() && cols.progress.is_empty() && cols.done.is_empty() {
+            body = body.center().child(
+                col()
+                    .key("board-empty")
+                    .gap(14.0)
+                    .items_center()
+                    .child(
+                        text("A ticket is work you hand to an agent. It keeps the goal, the progress and any question for you.")
+                            .font(BASE)
+                            .color(t.secondary)
+                            .wrap()
+                            .max_w(440.0)
+                            .key("board-empty-text"),
+                    )
+                    .child(new_ticket_button("board-new-ticket", t)),
+            );
         } else {
-            body = body.child(cols_row);
+            let mut cols_row = row()
+                .key("board-columns")
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .gap(12.0)
+                .px(20.0)
+                .pb(16.0)
+                .items_stretch()
+                .child(column("todo", "To do", &cols.todo, s, t))
+                .child(column("progress", "In progress", &cols.progress, s, t))
+                .child(column("done", "Done", &cols.done, s, t));
+            if s.board.panel.open {
+                let side_by_side = w - crate::board_panel::PANEL_W >= 720.0;
+                let panel = crate::board_panel::view(s, k, t, h, layer);
+                if side_by_side {
+                    body = body.child(
+                        row()
+                            .key("board-body")
+                            .w_full()
+                            .grow(1.0)
+                            .shrink()
+                            .min_h(0.0)
+                            .items_stretch()
+                            .child(cols_row.grow(1.0).shrink().min_w(0.0))
+                            .child(panel),
+                    );
+                } else {
+                    let x = (w - crate::board_panel::PANEL_W).max(0.0);
+                    body = body.child(
+                        row()
+                            .key("board-body")
+                            .w_full()
+                            .grow(1.0)
+                            .shrink()
+                            .min_h(0.0)
+                            .items_stretch()
+                            .child(cols_row)
+                            .child(
+                                panel
+                                    .absolute(x, 0.0)
+                                    .shadow(10.0, 28.0, rune::Color::BLACK.alpha(0.28))
+                                    .paint_order(1),
+                            ),
+                    );
+                }
+            } else {
+                body = body.child(cols_row);
+            }
         }
     } else {
         body = body.center().child(
@@ -859,5 +1071,47 @@ mod tests {
         assert_eq!(limited[0]["id"], "GEN-124");
         assert_eq!(limited[19]["id"], "GEN-105");
         assert_eq!(done_slice(&c.done, true).len(), c.done.len());
+    }
+
+    #[test]
+    fn done_column_counts_all_tickets_and_puts_show_all_after_the_last_row() {
+        let list: Vec<Value> = (0..24)
+            .map(|i| {
+                json!({
+                    "id": format!("DONE-{i}"), "title": format!("Done item {i}"), "project_id": null, "project_name": null,
+                    "status": "done", "needs_you": null, "now": "", "checks": {"done": 1, "total": 1},
+                    "session": null, "worktree": null, "branch": null, "plan": null, "agent": null, "model": null,
+                    "effort": null, "run_in": "checkout", "created": 1798000000.0 + i as f64,
+                    "updated": 1798900000.0 + i as f64, "done_at": 1798900000.0 + i as f64, "revision": "r", "error": null
+                })
+            })
+            .collect();
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.board.all = true;
+        s.board.list = Some(list);
+        let mut rt = rune::Runtime::new(s, |s, _: &mut rune::Cx<State>| {
+            let t = crate::theme::tokens(true);
+            let k = crate::theme::kit(true);
+            let mut layer = Vec::new();
+            page(s, k, t, 900.0, 700.0, &mut layer)
+        }, (900.0, 700.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let elements = rt.elements();
+        assert!(
+            elements.iter().any(|e| e.text.as_deref() == Some("24")),
+            "Done's count is all 24 tickets, not the visible 20"
+        );
+        let cards: Vec<_> = elements
+            .iter()
+            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("board-card-")))
+            .collect();
+        assert_eq!(cards.len(), 20, "Done shows the latest 20 rows");
+        let show = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("board-show-all"))
+            .expect("Show all is drawn");
+        let last_y = cards.iter().map(|e| e.rect[1]).fold(f32::NEG_INFINITY, f32::max);
+        assert!(show.rect[1] > last_y, "Show all sits after the last Done row: show={:?} last_y={last_y}", show.rect);
     }
 }

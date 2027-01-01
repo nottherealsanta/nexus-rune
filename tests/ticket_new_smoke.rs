@@ -302,14 +302,15 @@ fn the_command_palette_opens_new_ticket_from_another_view() {
 #[test]
 #[ignore = "screenshots: NEXUS_RUNE_SNAP_DIR=/tmp/nexus-tickets/new cargo test --test ticket_new_smoke -- --ignored"]
 fn screenshots_for_review() {
-    for (size, theme) in [("1440x900", "light"), ("1024x800", "dark")] {
-        let tag = if theme == "light" { "1440-light" } else { "1024-dark" };
-        let sh = if theme == "light" { "light" } else { "dark" };
-        let empty = r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.8,"type":"tap","key":"board-new-ticket"}]"#;
-        run(&format!("ticket-new-empty-{tag}"), size, sh, empty, "2.6", Options::default());
-        let filled_script = filled(2.2);
-        run(&format!("ticket-new-filled-{tag}"), size, sh, &filled_script, "5.4", Options::default());
-        let error = format!(r#"{} ,{{"t":5.0,"type":"tap","key":"ticket-new-create"}}]"#, &filled_script[..filled_script.len()-1]);
-        run(&format!("ticket-new-error-{tag}"), size, sh, &error, "6.4", Options { create_error: true, ..Default::default() });
+    for (short, size) in [("1440", "1440x900"), ("1024", "1024x800")] {
+        for theme in ["light", "dark"] {
+            let tag = format!("{short}-{theme}");
+            let empty = r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.8,"type":"tap","key":"board-new-ticket"}]"#;
+            run(&format!("ticket-new-empty-{tag}"), size, theme, empty, "2.6", Options::default());
+            let filled_script = filled(2.2);
+            run(&format!("ticket-new-filled-{tag}"), size, theme, &filled_script, "5.4", Options::default());
+            let error = format!(r#"{} ,{{"t":5.0,"type":"tap","key":"ticket-new-create"}}]"#, &filled_script[..filled_script.len()-1]);
+            run(&format!("ticket-new-error-{tag}"), size, theme, &error, "6.4", Options { create_error: true, ..Default::default() });
+        }
     }
 }
