@@ -480,6 +480,20 @@ fn lazy_rows_with_200_tickets_and_scroll_survival() {
 }
 
 #[test]
+fn every_option_is_reachable_by_scrolling_at_320_large_text() {
+    for (option, dy) in [(1, -220), (2, -360), (3, -520), (4, -900)] {
+        let script = board_then(&format!(r#",{{"t":1.9,"type":"tap","key":"NEX-1"}},{{"t":3.0,"type":"scroll","x":160,"y":240,"dy":{dy},"dur":0.2}},{{"t":4.0,"type":"tap","key":"board-panel-option-NEX-1-{option}"}},{{"t":4.8,"type":"tap","key":"board-panel-send-answer"}}"#));
+        let r = run(&format!("option-{option}-scroll"), "320x568", "light", &script, "6.0", Scenario { kind: "main", ..Default::default() }, Some("1.3"));
+        assert_eq!(r.body("POST", "/api/ticket/NEX-1/answer"), json!({"option": option}), "option {option} reachable by scrolling the page");
+    }
+
+    let script = board_then(r#",{"t":1.9,"type":"tap","key":"NEX-1"},{"t":2.8,"type":"tap","key":"board-panel-send-answer"},{"t":3.4,"type":"scroll","x":160,"y":240,"dy":-360,"dur":0.2},{"t":4.4,"type":"tap","key":"board-panel-option-NEX-1-2"}"#);
+    let r = run("option-2-shown", "320x568", "light", &script, "5.6", Scenario { kind: "main", ..Default::default() }, Some("1.3"));
+    assert!(!r.asked("POST", "/api/ticket/NEX-1/answer"), "Send answer is disabled until an option or text is there");
+    assert!(r.has_text("Option 2"), "choosing option 2 shows it above the note: {:?}", r.texts);
+}
+
+#[test]
 fn phone_board_snapshots() {
     let keep = std::path::Path::new("/tmp/nexus-tickets/phone");
     let _ = std::fs::create_dir_all(keep);

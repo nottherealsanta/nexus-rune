@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use rune::{El, GrowthSpec, ScrollSpec, Tx, VirtualFill, col, el, row, text};
-use rune_kit::{ButtonVariant, Dialog, Kit, Markdown, TextArea, TextInput};
+use rune_kit::{ButtonVariant, Dialog, Kit, Markdown, TextArea};
 use serde_json::Value;
 
 use crate::app::State;
@@ -200,8 +200,8 @@ fn ticket_row(s: &State, v: &Value, needs: bool, all: bool, t: &Tokens, _w: f32)
 fn wrap_row(id: &str, body: El, needs: bool) -> El {
     let idc = id.to_owned();
     let pressable = body.role("button").label(format!("{id}, ticket")).on_press(move |s: &mut State, tx: &mut Tx| open_ticket(s, tx, &idc));
-    let c = col().key(id.to_owned()).w_full().pl(EDGE).pr(RIGHT).child(pressable);
-    if needs { c.pb(8.0) } else { c }
+    let c = col().key(id.to_owned()).w_full().pl(EDGE).pr(RIGHT).min_h(TARGET).child(pressable);
+    if needs { c.pb(8.0) } else { c.py(11.0) }
 }
 
 fn open_ticket(s: &mut State, tx: &mut Tx, id: &str) {
@@ -237,7 +237,7 @@ pub fn board_page(s: &State, _k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
             ticket_new::open(s, tx);
         });
         content = content.child(col().key("board-empty").w_full().pt(24.0).pl(EDGE).pr(RIGHT).gap(12.0)
-            .child(text("A ticket is work that outlives a session: what to do, what is waiting for you, and what is done.").font(style::body(400.0)).color(t.secondary).wrap())
+            .child(text(board::EMPTY_BOARD_TEXT).font(style::body(400.0)).color(t.secondary).wrap())
             .child(new));
     } else {
         content = content.child(board_rows(entries, *t, w));
@@ -258,14 +258,13 @@ fn note(title: &str, body: &str, t: &Tokens) -> El {
 
 // ----------------------------------------------------------------------------------------- ticket
 
-pub fn ticket_page(s: &State, k: &Kit, t: &Tokens, dark: bool, top: f32, home: f32, (w, h): (f32, f32)) -> El {
+pub fn ticket_page(s: &State, k: &Kit, t: &Tokens, dark: bool, top: f32, home: f32, (_w, _h): (f32, f32)) -> El {
     let id = s.board.panel.id.clone().unwrap_or_default();
     let detail = s.board.panel.detail.as_ref();
     let broken = detail.and_then(|d| nonempty(d, "error")).is_some();
-    let title = detail.and_then(|d| nonempty(d, "title")).unwrap_or("Ticket").to_owned();
     let status = detail.and_then(|d| d["status"].as_str()).unwrap_or("todo");
     let proj = detail.map(|d| project_name(s, d)).unwrap_or_else(|| "Global".into());
-    let sub = text(format!("{id} · {proj} · {}", status_word(status))).font(style::small(400.0)).color(t.muted).truncate();
+    let sub = text(format!("{proj} · {}", status_word(status))).font(style::small(400.0)).color(t.muted).truncate();
     let back = parts::icon_target(&ic::CHEVRON_LEFT, "Back to Board", 26.0, t).key("back").on_press(phone::pop);
     let mut actions = Vec::new();
     if detail.is_some() && !broken {
@@ -277,7 +276,7 @@ pub fn ticket_page(s: &State, k: &Kit, t: &Tokens, dark: bool, top: f32, home: f
                 tx.instant();
             }));
     }
-    let head = parts::compact_bar(t, top, Some(back), Some(title), Some(sub), actions, true).key("ticket-header");
+    let head = parts::compact_bar(t, top, Some(back), Some(id.clone()), Some(sub), actions, true).key("ticket-header");
 
     let mut content = col().key("board-panel-content").w_full().pb(16.0);
     if let Some(d) = detail {
@@ -298,7 +297,7 @@ pub fn ticket_page(s: &State, k: &Kit, t: &Tokens, dark: bool, top: f32, home: f
         })
         .child(content);
     let mut page = col().key("ticket-page").w_full().grow(1.0).min_h(0.0).child(head).child(scroll);
-    if let Some(area) = answer_area(s, &id, k, t, dark, home, (w, h)) { page = page.child(area); }
+    if let Some(area) = answer_area(s, &id, k, t, dark, home) { page = page.child(area); }
     page
 }
 
@@ -311,12 +310,9 @@ fn section(title: &str, body: El, t: &Tokens, first: bool) -> El {
 
 fn detail_content(s: &State, id: &str, d: &Value, t: &Tokens) -> El {
     let title = nonempty(d, "title").unwrap_or("Untitled");
-    let project = project_name(s, d);
     let mut heading = col().key("board-panel-title").w_full().pl(EDGE).pr(RIGHT).pt(14.0).pb(14.0).gap(4.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-        .child(text(title.to_owned()).font(style::heading()).color(t.text).wrap().selectable(true))
-        .child(row().w_full().gap(8.0).center_y()
-            .child(text(format!("{} · {project}", d["id"].as_str().unwrap_or(id))).font(style::small(400.0)).color(t.muted).truncate().shrink().min_w(0.0)));
+        .child(text(title.to_owned()).font(style::heading()).color(t.text).wrap().selectable(true));
     if d["session"]["busy"].as_bool() == Some(true) {
         heading = heading.child(row().gap(6.0).center_y()
             .child(text("●").font(style::small(400.0)).color(t.info))
@@ -349,6 +345,39 @@ fn detail_content(s: &State, id: &str, d: &Value, t: &Tokens) -> El {
         let images: Vec<String> = n["images"].as_array()
             .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
         if !images.is_empty() { q = q.child(thumbnails(s, id, &images, t)); }
+        if let Some(opts) = n["options"].as_array().filter(|a| !a.is_empty()) {
+            let rec = n["recommended"].as_u64();
+            let chosen = s.board.panel.chosen.get(id).copied().flatten();
+            let busy = s.board.panel.busy;
+            let mut rows = col().key("board-panel-options").w_full();
+            for (i, opt) in opts.iter().enumerate() {
+                let label = opt.as_str().unwrap_or("");
+                let on = chosen == Some(i);
+                let idc = id.to_owned();
+                let mut words = col().grow(1.0).shrink().min_w(0.0).gap(1.0)
+                    .child(text(label.to_owned()).font(style::list(if on { 600.0 } else { 400.0 })).color(t.text).wrap());
+                if rec == Some((i + 1) as u64) {
+                    words = words.child(text("Recommended").font(style::small(500.0)).color(t.muted));
+                }
+                let ring = el().size(18.0, 18.0).radius(9.0).border(1.5, if on { t.text } else { t.border_strong }).center();
+                let ring = if on { ring.child(el().size(8.0, 8.0).radius(4.0).fill(t.text)) } else { ring };
+                let r = row().key(format!("board-panel-option-{id}-{}", i + 1)).w_full().min_h(TARGET).py(8.0).gap(10.0)
+                    .items_start().role("radio").label(format!("Option {}: {label}", i + 1)).checked(on).disabled(busy)
+                    .press_fill(t.hover);
+                let r = if on { r.fill(t.row_selected) } else { r };
+                rows = rows.child(r
+                    .child(el().h(20.0).center().child(ring))
+                    .child(text((i + 1).to_string()).font(style::mono()).color(t.muted).w(14.0))
+                    .child(words)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if s.board.panel.busy { return; }
+                        s.board.panel.chosen.insert(idc.clone(), Some(i));
+                        s.model.bump();
+                        tx.instant();
+                    }));
+            }
+            q = q.child(rows);
+        }
         c = c.child(q);
     }
     c
@@ -379,7 +408,7 @@ fn sections(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens, dark: bool) -> 
             let date = item["date"].as_str().unwrap_or("");
             let words = item["text"].as_str().unwrap_or("");
             list = list.child(row().w_full().gap(8.0).items_start()
-                .child(text(date.to_owned()).font(style::small(400.0)).color(t.muted).w(78.0))
+                .child(text(board_panel::stamp_text(date)).font(style::small(400.0)).color(t.muted).w(64.0))
                 .child(text(words.to_owned()).font(style::body(400.0)).color(t.text).wrap().selectable(true)));
         }
         c = c.child(section("Decisions", list, t, false));
@@ -392,7 +421,7 @@ fn sections(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens, dark: bool) -> 
             let time = entry["time"].as_str().unwrap_or("");
             let words = entry["text"].as_str().unwrap_or("");
             let mut e = col().w_full().gap(3.0)
-                .child(text(format!("{time} · {author}")).font(style::small(400.0)).color(t.muted));
+                .child(text(format!("{} · {author}", board_panel::stamp_text(time))).font(style::small(400.0)).color(t.muted));
             if !words.trim().is_empty() {
                 e = e.child(text(words.to_owned()).font(style::body(400.0)).color(t.text).wrap().selectable(true));
             }
@@ -475,7 +504,7 @@ fn thumbnails(s: &State, id: &str, names: &[String], t: &Tokens) -> El {
     list
 }
 
-fn draft_area(s: &State, id: &str, _k: &Kit, dark: bool, placeholder: &str, label: &str) -> El {
+fn draft_area(s: &State, id: &str, _k: &Kit, dark: bool, placeholder: &str, label: &str, info: Option<String>) -> El {
     let empty = rune::TextEdit::new("");
     let draft = s.board.panel.drafts.get(id).unwrap_or(&empty);
     let idc = id.to_owned();
@@ -484,8 +513,14 @@ fn draft_area(s: &State, id: &str, _k: &Kit, dark: bool, placeholder: &str, labe
         .on_change(|s: &mut State, _| s.model.bump());
     let mut field = composer_kit(dark).clone();
     field.metrics.text_area = Some(rune_kit::TextAreaMetrics { style: style::body(400.0), padding: 0.0 });
+    let tk = crate::theme::tokens(dark);
+    let mut label_row = row().w_full().gap(8.0).center_y()
+        .child(text(label.to_owned()).font(style::small(500.0)).color(tk.muted).grow(1.0));
+    if let Some(info) = info {
+        label_row = label_row.child(text(info).font(style::small(500.0)).color(tk.secondary));
+    }
     col().w_full().pl(EDGE).pr(RIGHT).gap(2.0)
-        .child(text(label.to_owned()).font(style::small(500.0)).color(crate::theme::tokens(dark).muted))
+        .child(label_row)
         .child(area.build(&field).key(format!("board-panel-input-{id}")).w_full())
 }
 
@@ -507,7 +542,7 @@ fn comment_box(s: &State, id: &str, _k: &Kit, t: &Tokens, dark: bool) -> El {
         .child(b)
 }
 
-fn answer_area(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool, home: f32, (_w, h): (f32, f32)) -> Option<El> {
+fn answer_area(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool, home: f32) -> Option<El> {
     let d = s.board.panel.detail.as_ref()?;
     if nonempty(d, "error").is_some() { return None; }
     let busy = s.board.panel.busy;
@@ -537,7 +572,7 @@ fn answer_area(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool, home: f32, 
             has = true;
         }
     } else if kind == "review" {
-        stack = stack.child(draft_area(s, id, k, dark, "What should be sent back?", "Send back"));
+        stack = stack.child(draft_area(s, id, k, dark, "What should be sent back?", "Send back", None));
         let a = idc.clone();
         let sb = idc.clone();
         stack = stack.child(row().w_full().pl(EDGE).pr(RIGHT).gap(8.0)
@@ -547,47 +582,17 @@ fn answer_area(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool, home: f32, 
                 .on_press(move |s: &mut State, _: &mut Tx| board_panel::send_back(s, &sb))));
         has = true;
     } else if kind == "decision" || kind == "blocked" {
-        if let Some(opts) = d["needs_you"]["options"].as_array().filter(|a| !a.is_empty()) {
-            let rec = d["needs_you"]["recommended"].as_u64();
-            let chosen = s.board.panel.chosen.get(id).copied().flatten();
-            let mut rows = col().key("board-panel-options").w_full();
-            for (i, opt) in opts.iter().enumerate() {
-                let label = opt.as_str().unwrap_or("");
-                let on = chosen == Some(i);
-                let idc2 = id.to_owned();
-                let mut words = col().grow(1.0).shrink().min_w(0.0).gap(1.0)
-                    .child(text(label.to_owned()).font(style::list(if on { 600.0 } else { 400.0 })).color(t.text).wrap());
-                if rec == Some((i + 1) as u64) {
-                    words = words.child(text("Recommended").font(style::small(500.0)).color(t.muted));
-                }
-                let ring = el().size(18.0, 18.0).radius(9.0).border(1.5, if on { t.text } else { t.border_strong }).center();
-                let ring = if on { ring.child(el().size(8.0, 8.0).radius(4.0).fill(t.text)) } else { ring };
-                let r = row().key(format!("board-panel-option-{id}-{}", i + 1)).w_full().min_h(TARGET).pl(EDGE).pr(RIGHT).py(8.0).gap(10.0)
-                    .items_start().role("radio").label(format!("Option {}: {label}", i + 1)).checked(on).disabled(busy)
-                    .press_fill(t.hover);
-                let r = if on { r.fill(t.row_selected) } else { r };
-                rows = rows.child(r
-                    .child(el().h(20.0).center().child(ring))
-                    .child(text((i + 1).to_string()).font(style::mono()).color(t.muted).w(14.0))
-                    .child(words)
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        if s.board.panel.busy { return; }
-                        s.board.panel.chosen.insert(idc2.clone(), Some(i));
-                        s.model.bump();
-                        tx.instant();
-                    }));
-            }
-            let max_h = (h * 0.27).clamp(88.0, 240.0);
-            stack = stack.child(col().w_full().max_h(max_h).scroll(ScrollSpec::default()).child(rows));
-        }
+        let chosen = s.board.panel.chosen.get(id).copied().flatten();
         let placeholder = if kind == "blocked" { "Write an answer" } else { "Add a note with your choice" };
-        stack = stack.child(draft_area(s, id, k, dark, placeholder, "Answer"));
+        stack = stack.child(draft_area(s, id, k, dark, placeholder, "Answer", chosen.map(|i| format!("Option {}", i + 1))));
         let send = idc.clone();
-        stack = stack.child(padded(full_button("board-panel-send-answer", "Send answer", true, t).disabled(busy)
+        let draft_empty = s.board.panel.drafts.get(id).map(|d| d.text.trim().is_empty()).unwrap_or(true);
+        stack = stack.child(padded(full_button("board-panel-send-answer", "Send answer", true, t)
+            .disabled(busy || (chosen.is_none() && draft_empty))
             .on_press(move |s: &mut State, _: &mut Tx| board_panel::send_answer(s, &send))));
         has = true;
     } else if status == "todo" {
-        stack = stack.child(draft_area(s, id, k, dark, "Optional message", "Message"));
+        stack = stack.child(draft_area(s, id, k, dark, "Optional message", "Message", None));
         let (label, directory) = board_panel::start_target(s, d);
         let start = idc.clone();
         stack = stack.child(padded(full_button("board-panel-start", &label, true, t).disabled(busy)
@@ -605,7 +610,7 @@ fn answer_area(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool, home: f32, 
                 has = true;
             }
         } else {
-            stack = stack.child(draft_area(s, id, k, dark, "Optional message", "Message"));
+            stack = stack.child(draft_area(s, id, k, dark, "Optional message", "Message", None));
             let cont = idc.clone();
             stack = stack.child(padded(full_button("board-panel-continue", "Continue", true, t).disabled(busy)
                 .on_press(move |s: &mut State, _: &mut Tx| board_panel::send_start(s, &cont, None))));
@@ -701,20 +706,26 @@ fn ticket_menu(s: &State, t: &Tokens, dark: bool, bottom: f32, layer: &mut Vec<E
     }
 }
 
-fn ticket_new_sheet(s: &State, k: &Kit, t: &Tokens, dark: bool, bottom: f32, h: f32, layer: &mut Vec<El>) {
+fn ticket_new_sheet(s: &State, _k: &Kit, t: &Tokens, dark: bool, bottom: f32, h: f32, layer: &mut Vec<El>) {
     if !s.ticket_new.open { return; }
     let busy = s.ticket_new.busy;
     let fallback = ticket_new::goal_title(s);
     let placeholder = if !s.ticket_new.title.text.trim().is_empty() { String::new() }
         else if fallback.is_empty() { "Short title".to_owned() } else { fallback };
-    let title_input = TextInput::new(&s.ticket_new.title).plain().label("Title").placeholder(placeholder)
-        .max_len(120).text_style(style::body(400.0))
+    let title_input = rune::text_input(&s.ticket_new.title, style::body(400.0)).label("Title")
+        .color(t.text).caret_color(t.text).placeholder(placeholder, t.muted).max_len(120)
         .on_edit(|s: &mut State| &mut s.ticket_new.title)
-        .build(k).key("ticket-new-title").w_full();
-    let goal = TextArea::new(&s.ticket_new.goal).plain().label("What should be done?").placeholder("What should be done?")
+        .key("ticket-new-title").w_full().h(TARGET);
+    let mut field_kit = composer_kit(dark).clone();
+    field_kit.metrics.text_area = Some(rune_kit::TextAreaMetrics { style: style::body(400.0), padding: 0.0 });
+    let goal = TextArea::new(&s.ticket_new.goal).plain().label("What should be done?")
+        .placeholder("Describe the result you want")
         .auto_grow(2, 6).return_inserts_newline(true)
         .on_edit(|s: &mut State| &mut s.ticket_new.goal)
-        .build(k).key("ticket-new-goal").w_full();
+        .build(&field_kit).key("ticket-new-goal").w_full();
+    let field = |label: &str, control: El| col().w_full().pl(EDGE).pr(RIGHT).gap(6.0)
+        .child(text(label.to_owned()).font(style::small(500.0)).color(t.muted))
+        .child(col().w_full().pb(8.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border).child(control));
     let project = s.ticket_new.project.as_ref()
         .and_then(|id| s.model.projects.get(id)).map(|p| p.name.clone()).unwrap_or_else(|| "No project".into());
     let project_row = row().key("ticket-new-project").w_full().min_h(48.0).pl(EDGE).pr(RIGHT).gap(8.0).center_y()
@@ -723,13 +734,12 @@ fn ticket_new_sheet(s: &State, k: &Kit, t: &Tokens, dark: bool, bottom: f32, h: 
         .child(text(project.clone()).font(style::list(400.0)).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
         .child(glyph(&ic::CHEVRON_DOWN, 16.0, t.secondary))
         .on_press(|s: &mut State| { s.phone.ticket_project_menu = true; s.model.bump(); });
-    let mut body = col().w_full().pl(EDGE).pr(RIGHT).gap(6.0)
-        .child(text("Title").font(style::small(500.0)).color(t.muted))
-        .child(title_input)
-        .child(text("What should be done?").font(style::small(500.0)).color(t.muted))
-        .child(goal)
-        .child(text("Project").font(style::small(500.0)).color(t.muted))
-        .child(project_row.ml(-EDGE).mr(-RIGHT));
+    let mut body = col().w_full().gap(14.0)
+        .child(field("Title", title_input))
+        .child(field("What should be done?", goal))
+        .child(col().w_full().gap(2.0)
+            .child(text("Project").font(style::small(500.0)).color(t.muted).pl(EDGE).pr(RIGHT))
+            .child(project_row));
     if s.ticket_new.project.is_some() {
         let on = s.ticket_new.worktree;
         let boxed = if on {
@@ -737,14 +747,14 @@ fn ticket_new_sheet(s: &State, k: &Kit, t: &Tokens, dark: bool, bottom: f32, h: 
         } else {
             el().size(20.0, 20.0).radius(3.0).border(1.5, t.border_strong)
         };
-        body = body.child(row().key("ticket-new-worktree").w_full().min_h(TARGET).gap(10.0).center_y()
+        body = body.child(row().key("ticket-new-worktree").w_full().min_h(TARGET).pl(EDGE).pr(RIGHT).gap(10.0).center_y()
             .role("checkbox").label("Work in a new worktree").checked(on).disabled(busy).press_fill(t.hover)
             .child(boxed)
             .child(text("Work in a new worktree").font(style::list(400.0)).color(t.text))
             .on_press(|s: &mut State| { if !s.ticket_new.busy { s.ticket_new.worktree = !s.ticket_new.worktree; s.model.bump(); } }));
     }
     if let Some(err) = &s.ticket_new.error {
-        body = body.child(text(err.clone()).font(style::meta(500.0)).color(t.error).wrap().key("ticket-new-error"));
+        body = body.child(text(err.clone()).font(style::meta(500.0)).color(t.error).wrap().pl(EDGE).pr(RIGHT).key("ticket-new-error"));
     }
     let enabled = ticket_new::can_create(s);
     let has_project = s.ticket_new.project.is_some();

@@ -72,14 +72,18 @@ for and a New ticket button.
 - **Ticket row**: title on up to two lines, then small mono facts `id · project · done/total done` (the project only
   under All projects) and `Running` while the session is busy. A needs-you row has the amber request rule, the kind
   in words (Decision, Review, Blocked, In session), the question on up to three lines and the waited time at the
-  right; 8 px below it separates its rule from the next row.
-- **Ticket page**: pushed bar (back, one-line title, `id · project · In progress`, menu), then the desktop panel's
-  content in ruled sections in the same order: title and Running, the question and its pictures, Now, Done when, Goal,
-  Decisions, Log with the comment box, Sessions, Workspace, More. Paths in Workspace are text only.
+  right; 8 px below it separates its rule from the next row. Other rows are at least 44 high with the Sessions list's
+  11 px above and below, so neighbours never run together.
+- **Ticket page**: pushed bar (back, the ticket id as its title, `project · state` underneath, menu), then the body's
+  full title once (no id line under it, just Running when the session is busy). After it the desktop panel's content
+  in ruled sections in the same order: question with its pictures and options, Now, Done when, Goal, Decisions, Log
+  with the comment box, Sessions, Workspace, More. Paths in Workspace are text only. Options sit in the question's
+  section under the pictures, all in full as full-width rows at least 44 high, with `Recommended` where it applies.
 - **Answer area**: fixed at the bottom above the safe area (and moved above the keyboard like the composer): a line
-  on top, then the controls for the ticket's state. Options are full-width rows at least 44 high in a well that
-  scrolls in place (at most 27% of the screen high), then a text box and the primary button: Send answer, Accept and
-  Send back, Start, Continue or Open session. Errors and the changed notice show on the phone failure line above it.
+  on top, then the controls for the ticket's state; for a decision or blocked ticket it holds only the note box and
+  the `Send answer` button, disabled until an option or text is there. When an option is chosen, a small mono line
+  above the note says which (`Option 2`). Other states show Send back with Accept, Start, Continue or Open session.
+  Errors and the changed notice show on the phone failure line above it.
 - **Ticket menu**: Move to To do, Move to Done, Delete… in a sheet from the bar's `…`. Delete asks first.
 - **Viewer and session**: tapping a picture opens the phone image viewer; Open session opens the conversation and
   Back returns to the ticket.

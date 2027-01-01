@@ -15,6 +15,8 @@ use crate::ui::{BASE, BASE_MED, META};
 
 const PAGE_TITLE: rune::TextStyle = rune::TextStyle::new(24.0, 400.0).lh(32.0);
 const DONE_PAGE: usize = 20;
+pub(crate) const EMPTY_BOARD_TEXT: &str =
+    "A ticket is work you hand to an agent. It keeps the goal, the progress and any question for you.";
 
 /// The board's data, scope and selection, remembered while the app runs.
 #[derive(Default)]
@@ -816,7 +818,7 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
                     .gap(14.0)
                     .items_center()
                     .child(
-                        text("A ticket is work you hand to an agent. It keeps the goal, the progress and any question for you.")
+                        text(EMPTY_BOARD_TEXT)
                             .font(BASE)
                             .color(t.secondary)
                             .wrap()
