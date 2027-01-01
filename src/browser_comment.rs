@@ -794,7 +794,7 @@ fn popover(id: &str, tab: &TabComments, pin: &Pin, t: &Tokens) -> El {
     let mut voice = row().w_full().gap(6.0).center_y().padding(6.0).radius(6.0).fill(t.panel).border(1.0, t.border);
     voice = voice.child(text(tab.voice_status.clone().unwrap_or_default()).font(META).color(t.warning).truncate());
     let mut body = col().key("browser-comment-popover").absolute(x, y).w(POPOVER_W).padding(12.0).gap(8.0)
-        .radius(10.0).fill(t.raised).border(1.0, t.border_strong)
+        .radius(crate::metrics::RADIUS_CARD).fill(t.raised).border(1.0, t.border_strong)
         .child(row().w_full().gap(8.0).center_y()
             .child(text(format!("#{}", pin.n)).font(BASE_MED).color(t.text))
             .child(text(pin.label()).font(META).color(t.muted).truncate().grow(1.0).shrink().min_w(0.0))

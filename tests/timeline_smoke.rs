@@ -522,12 +522,12 @@ fn compact_subagent_notice_icon_is_centred_on_its_label() {
 #[test]
 fn table_hover_and_long_tab_title_snapshots() {
     let table_snap = snap_dir().join("table-copy-hover.png");
-    let hover_table = r#"[{"t":1.5,"type":"move","x":400,"y":270}]"#;
+    let hover_table = r#"[{"t":1.5,"type":"move","x":400,"y":235}]"#;
     let table = run_client("table-hover", "table", "1280x800", Some(hover_table), "2.1", Some(&table_snap));
     assert!(table.keyed("table-copy"));
     // A long title truncates at the end; hovering no longer scrolls it.
     let tab_snap = snap_dir().join("tab-truncation-hover.png");
-    let hover_tab = r#"[{"t":1.5,"type":"move","x":400,"y":65}]"#;
+    let hover_tab = r#"[{"t":1.5,"type":"move","x":400,"y":23}]"#;
     let tab = run_client("tab-truncation", "table-long", "1280x800", Some(hover_tab), "2.8", Some(&tab_snap));
     assert!(tab.keyed("tab-title"));
     assert!(tab.elements.iter().any(|e| e["key"].as_str().is_some_and(|k| k.starts_with("tab-close:"))),
@@ -801,24 +801,24 @@ fn assert_rect(r: &Run, key: &str, want: [f64; 4], tag: &str) {
 #[test]
 fn user_message_normal_width_layout_is_unchanged() {
     let r = run_client("normal-only", "user-only", "1280x800", None, "2.0", None);
-    assert_rect(&r, "user-band:u1", [344.0, 133.0, 904.0, 166.0], "1280 short message");
-    assert_rect(&r, "user-text:u1:0", [360.0, 143.0, 59.3, 24.0], "1280 short message");
-    assert_rect(&r, "chip0", [423.3, 147.0, 148.8, 20.0], "1280 short message");
-    assert_rect(&r, "inline-chip-2", [576.1, 147.0, 192.0, 20.0], "1280 short message");
-    assert_rect(&r, "image-0", [360.0, 173.0, 96.0, 116.0], "1280 short message");
+    assert_rect(&r, "user-band:u1", [344.0, 98.0, 904.0, 166.0], "1280 short message");
+    assert_rect(&r, "user-text:u1:0", [360.0, 108.0, 59.3, 24.0], "1280 short message");
+    assert_rect(&r, "chip0", [423.3, 112.0, 148.8, 20.0], "1280 short message");
+    assert_rect(&r, "inline-chip-2", [576.1, 112.0, 192.0, 20.0], "1280 short message");
+    assert_rect(&r, "image-0", [360.0, 138.0, 96.0, 116.0], "1280 short message");
     let band = r.rect("user-band:u1");
     let meta = r.rect("user-meta:u1");
-    assert!((meta[1] - 143.0).abs() <= 0.6, "1280: label moved: {meta:?}");
+    assert!((meta[1] - 108.0).abs() <= 0.6, "1280: label moved: {meta:?}");
     assert!((band[0] + band[2] - (meta[0] + meta[2]) - 16.0).abs() <= 0.5, "1280: label inset: {meta:?}");
 
     let r = run_client("normal-comment", "browser-comment", "1440x900", None, "2.0", None);
-    assert_rect(&r, "user-band:u1", [403.0, 133.0, 946.0, 238.0], "1440 browser comment");
-    assert_rect(&r, "user-text:u1:0", [419.0, 143.0, 701.2, 72.0], "1440 browser comment");
-    assert_rect(&r, "inline-chip-1", [419.0, 219.0, 343.2, 20.0], "1440 browser comment");
-    assert_rect(&r, "inline-chip-2", [766.2, 219.0, 76.8, 20.0], "1440 browser comment");
-    assert_rect(&r, "image-0", [419.0, 245.0, 96.0, 116.0], "1440 browser comment");
+    assert_rect(&r, "user-band:u1", [403.0, 98.0, 946.0, 238.0], "1440 browser comment");
+    assert_rect(&r, "user-text:u1:0", [419.0, 108.0, 701.2, 72.0], "1440 browser comment");
+    assert_rect(&r, "inline-chip-1", [419.0, 184.0, 343.2, 20.0], "1440 browser comment");
+    assert_rect(&r, "inline-chip-2", [766.2, 184.0, 76.8, 20.0], "1440 browser comment");
+    assert_rect(&r, "image-0", [419.0, 210.0, 96.0, 116.0], "1440 browser comment");
     let band = r.rect("user-band:u1");
     let meta = r.rect("user-meta:u1");
-    assert!((meta[1] - 143.0).abs() <= 0.6, "1440: label moved: {meta:?}");
+    assert!((meta[1] - 108.0).abs() <= 0.6, "1440: label moved: {meta:?}");
     assert!((band[0] + band[2] - (meta[0] + meta[2]) - 16.0).abs() <= 0.5, "1440: label inset: {meta:?}");
 }

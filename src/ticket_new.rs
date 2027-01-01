@@ -3,13 +3,14 @@
 //! then starts the ticket. A failed start leaves the created ticket on the board and says so.
 
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
-use rune_kit::{ButtonVariant, Dialog, Kit, Select, SelectAppearance, SelectOption, SelectState, TextArea, TextInput};
+use rune_kit::{Dialog, Kit, Select, SelectAppearance, SelectOption, SelectState, TextArea};
 use serde_json::json;
 
 use crate::app::{Centre, State};
 use crate::net;
 use crate::theme::Tokens;
-use crate::ui::{BASE, META};
+use crate::metrics as m;
+use crate::ui::{BASE, BASE_MED, META};
 
 const TITLE_MAX: usize = 120;
 const NO_PROJECT: &str = "none";
@@ -243,8 +244,7 @@ fn project_select(s: &State, choices: &[SelectOption], current: &str) -> Select 
     Select::options("ticket-new-project", choices.to_vec())
         .label("Project")
         .current(Some(current))
-        .appearance(SelectAppearance::Field)
-        .fill()
+        .appearance(SelectAppearance::Inline)
         .open_state(&s.ticket_new.project_select, |s: &mut State| &mut s.ticket_new.project_select)
         .on_choose(|s: &mut State, value: &str, _: &mut Tx| {
             s.ticket_new.project = if value == NO_PROJECT { None } else { Some(value.to_owned()) };
@@ -256,28 +256,26 @@ fn project_select(s: &State, choices: &[SelectOption], current: &str) -> Select 
         })
 }
 
-fn label(t: &Tokens, words: &'static str) -> El {
-    text(words).font(META).color(t.secondary)
-}
+const TITLE: rune::TextStyle = rune::TextStyle::new(18.0, 500.0).lh(25.0);
+const GOAL: rune::TextStyle = rune::TextStyle::new(15.0, 400.0).lh(23.0);
 
-fn field(t: &Tokens, words: &'static str, control: El) -> El {
-    col()
-        .w_full()
-        .gap(6.0)
-        .child(label(t, words))
-        .child(control)
+/// A footer answer: both are one size and only the main one is filled.
+fn answer(key: &'static str, label: &'static str, main: bool, enabled: bool, start: bool, t: &Tokens) -> El {
+    let b = el().key(key).h(34.0).w(146.0).center().radius(m::RADIUS_CONTROL).border(1.0, if main { t.contrast } else { t.border_strong })
+        .role("button").label(label).focusable(true).press_on_return().focus_ring(2.0, 2.0, t.accent).disabled(!enabled)
+        .child(text(label).font(BASE_MED).color(if main { t.on_contrast } else { t.text }));
+    let b = if main { b.fill(t.contrast).hover_fill(t.contrast.mix(t.canvas, 0.12)) } else { b.hover_fill(t.hover) };
+    if enabled { b.on_press(move |s: &mut State| submit(s, start)) } else { b.opacity(0.45) }
 }
 
 fn worktree_checkbox(s: &State, t: &Tokens) -> El {
     let on = s.ticket_new.worktree;
-    let tint = if on { t.violet } else { t.faint };
-    let boxed = el().size(16.0, 16.0).radius(3.0).border(1.5, tint).center();
-    let boxed = if on { boxed.fill(t.violet).child(el().size(6.0, 6.0).radius(1.0).fill(t.canvas)) } else { boxed };
+    let boxed = el().size(16.0, 16.0).radius(3.0).border(1.5, if on { t.text } else { t.muted }).center();
+    let boxed = if on { boxed.fill(t.text).child(text("✓").font(META).color(t.canvas)) } else { boxed };
     let mut row_ = row()
         .key("ticket-new-worktree")
-        .w_full()
         .h(28.0)
-        .gap(8.0)
+        .gap(9.0)
         .center_y()
         .role("checkbox")
         .label("Work in a new worktree")
@@ -286,7 +284,7 @@ fn worktree_checkbox(s: &State, t: &Tokens) -> El {
         .child(boxed)
         .child(text("Work in a new worktree").font(BASE).color(t.text));
     if !s.ticket_new.busy {
-        row_ = row_.hover_fill(t.hover).on_press(|s: &mut State| {
+        row_ = row_.on_press(|s: &mut State| {
             s.ticket_new.worktree = !s.ticket_new.worktree;
             s.model.bump();
         });
@@ -300,29 +298,30 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     if !s.ticket_new.open {
         return;
     }
+    // Both are typed straight on the panel; each says what it is for while it is empty.
     let fallback = goal_title(s);
-    let placeholder = if s.ticket_new.title.text.trim().is_empty() { fallback } else { String::new() };
-    let title_input = TextInput::new(&s.ticket_new.title)
+    let title_input = rune::text_input(&s.ticket_new.title, TITLE)
         .label("Title")
-        .placeholder(placeholder)
+        .color(t.text)
+        .caret_color(t.text)
+        .placeholder(if fallback.is_empty() { "Title".to_owned() } else { fallback }, t.muted)
         .max_len(TITLE_MAX)
-        .width(None)
-        .text_style(BASE)
         .on_edit(|s: &mut State| &mut s.ticket_new.title)
         .on_key_preview(|s: &mut State, ev: &KeyEvent, _| key(s, ev))
-        .autofocus()
-        .build(k)
         .key("ticket-new-title")
-        .w_full();
+        .w_full()
+        .h(32.0);
+    let mut goal_kit = k.clone();
+    goal_kit.metrics.text_area = Some(rune_kit::TextAreaMetrics { style: GOAL, padding: 0.0 });
     let goal_input = TextArea::new(&s.ticket_new.goal)
+        .plain()
         .label("What should be done?")
         .placeholder("What should be done?")
-        .width(None)
-        .auto_grow(3, 9)
+        .auto_grow(5, 12)
         .return_inserts_newline(true)
         .on_edit(|s: &mut State| &mut s.ticket_new.goal)
         .on_key_preview(|s: &mut State, ev: &KeyEvent, _| key(s, ev))
-        .build(k)
+        .build(&goal_kit)
         .key("ticket-new-goal")
         .w_full();
 
@@ -330,52 +329,23 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     let current = s.ticket_new.project.clone().unwrap_or_else(|| NO_PROJECT.to_owned());
     let trigger = project_select(s, &choices, &current).build_trigger(k);
 
-    let mut body = col()
-        .w_full()
-        .px(16.0)
-        .pb(16.0)
-        .gap(16.0)
-        .child(field(t, "Title", title_input))
-        .child(field(t, "What should be done?", goal_input))
-        .child(field(t, "Project", trigger));
-    if s.ticket_new.project.is_some() {
-        body = body.child(worktree_checkbox(s, t));
-    }
+    let mut body = col().w_full().px(16.0).pt(2.0).pb(16.0).gap(8.0).child(title_input).child(goal_input);
     if let Some(error) = &s.ticket_new.error {
-        body = body.child(
-            text(error.clone())
-                .font(BASE)
-                .color(t.error)
-                .wrap()
-                .key("ticket-new-error"),
-        );
+        body = body.child(text(error.clone()).font(BASE).color(t.error).wrap().key("ticket-new-error"));
     }
 
     let enabled = can_create(s);
     let has_project = s.ticket_new.project.is_some();
-    let mut create = crate::dialog_footer::button(
-        "Create",
-        if has_project { ButtonVariant::Neutral } else { ButtonVariant::Contrast },
-    )
-    .disabled(!enabled);
-    if enabled {
-        create = create.on_press(|s: &mut State| submit(s, false));
-    }
-    let mut actions = vec![create.build(k).key("ticket-new-create")];
-    if has_project {
-        let mut start = crate::dialog_footer::button("Create and start", ButtonVariant::Contrast)
-            .disabled(!enabled);
-        if enabled {
-            start = start.on_press(|s: &mut State| submit(s, true));
-        }
-        actions.push(start.build(k).key("ticket-new-create-start"));
-    }
-    let footer = crate::dialog_footer::actions(t, actions);
+    let mut actions = vec![answer("ticket-new-create", "Create", !has_project, enabled, false, t)];
+    if has_project { actions.push(answer("ticket-new-create-start", "Create and start", true, enabled, true, t)); }
+    let left = if has_project { worktree_checkbox(s, t) } else { el().grow(1.0) };
+    let footer = crate::dialog_footer::with_left(left, actions);
 
     Dialog::new("ticket-new", "New ticket")
         .open(true)
-        .width(520.0)
+        .width(620.0)
         .fit()
+        .header_actions([trigger])
         .close_disabled(s.ticket_new.busy)
         .on_close(close)
         .on_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| key(s, ev))

@@ -126,7 +126,7 @@ fn the_control_sits_before_the_right_sidebar_toggle_and_never_overlaps() {
             assert!(y >= 0.0 && y + h <= 48.0);
             let left = rect(&tree, "Git");
             assert!(left[0] + left[2] <= x, "{width}: clear of the tabs: {left:?} {x}");
-            for key in ["waiting", "waiting-elsewhere"] {
+            for key in ["waiting-elsewhere"] {
                 if !waiting { break; }
                 let n = rect(&tree, key);
                 assert!(n[0] >= left[0] + left[2] && n[0] + n[2] <= x, "{width} {key}: {n:?} between tabs {left:?} and {x}");

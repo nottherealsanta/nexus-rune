@@ -780,6 +780,11 @@ impl State {
         dir.rsplit('/').next().filter(|name| !name.is_empty()).map(|name| (name.to_owned(), true))
     }
 
+    /// [`Self::row_checkout`] where a row says so: not for the project's own checkout on its main branch.
+    pub fn row_place(&self, project: &str, directory: &str) -> Option<(String, bool)> {
+        self.row_checkout(project, directory).filter(|(label, linked)| *linked || !main_branch(label))
+    }
+
     pub fn toggle(&mut self, key: &str) {
         if !self.toggled.remove(key) { self.toggled.insert(key.to_owned()); }
         self.ui_version += 1;
@@ -1428,6 +1433,9 @@ fn worktrees_arrived(s: &mut State, pid: &str) {
         }
     }
 }
+
+/// A project's main branch by its usual names: where a place is only named when it is not the usual one, this is.
+pub fn main_branch(name: &str) -> bool { matches!(name, "main" | "master") }
 
 /// Whether the viewed session's directory is a linked worktree rather than the project checkout.
 pub fn linked_worktree(s: &State) -> bool {

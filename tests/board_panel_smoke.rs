@@ -389,7 +389,7 @@ fn open_script(id: &str, more: &str) -> String {
 fn decision_answer_sends_the_chosen_option_and_text() {
     let pre = run("decision-open", "1440x900", "light", &open_script("NEX-1", ""), "3.2", Scenario::default());
     assert!(pre.asked("GET", "/api/ticket/NEX-1/file/compare.png"), "question picture loaded");
-    for want in ["Needs a decision", "Remove it", "Keep it for one release", "Recommended", "Now", "Done when", "Goal", "Decisions", "Log", "Sessions", "Worktree", "Branch"] {
+    for want in ["Keep the old index as a fallback?", "Remove it", "Keep it for one release", "Recommended", "Now", "Done when", "Goal", "Decisions", "Log", "Sessions", "Worktree", "Branch"] {
         assert!(pre.has_text(want), "missing {want:?}: {:?}", pre.texts);
     }
     let more = r#",{"t":2.7,"type":"tap","key":"board-panel-option-NEX-1-2"},
@@ -441,9 +441,8 @@ fn a_ticket_updated_event_refetches_and_keeps_the_draft_and_choice() {
     let chosen = r.el("board-panel-option-NEX-1-2").cloned();
     let other = r.el("board-panel-option-NEX-1-1").cloned();
     assert!(chosen.is_some() && other.is_some(), "the options stay");
-    let chosen_fill = chosen.as_ref().and_then(|e| e.get("fill")).and_then(Value::as_str).unwrap_or("");
-    let other_fill = other.as_ref().and_then(|e| e.get("fill")).and_then(Value::as_str).unwrap_or("");
-    assert_ne!(chosen_fill, other_fill, "the chosen option is still marked: {chosen:?} vs {other:?}");
+    let edge = |e: &Option<Value>| e.as_ref().and_then(|e| e.get("borderColor")).and_then(Value::as_str).unwrap_or("").to_owned();
+    assert_ne!(edge(&chosen), edge(&other), "the chosen option is still marked: {chosen:?} vs {other:?}");
 }
 
 #[test]
@@ -486,7 +485,7 @@ fn broken_ticket_shows_the_error_and_path_with_only_the_file_action() {
 
 #[test]
 fn a_global_ticket_starts_in_the_rail_project_with_its_directory() {
-    let script = r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.8,"type":"tap","key":"board-scope-all"},
+    let script = r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.6,"type":"tap","key":"board-scope"},{"t":1.9,"type":"tap","key":"board-scope-all"},
         {"t":2.3,"type":"tap","key":"board-card-GEN-1"},{"t":2.9,"type":"tap","key":"board-panel-start"}]"#;
     let pre = run("global-open", "1440x900", "light", &script.replace(r#",{"t":2.9,"type":"tap","key":"board-panel-start"}"#, ""), "2.8", Scenario::default());
     assert!(pre.has_text("Start in smoke"), "{:?}", pre.texts);

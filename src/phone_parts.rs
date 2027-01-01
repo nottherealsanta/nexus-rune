@@ -8,13 +8,34 @@ use rune::{Color, Cycle, DotCycle, DotCycleDot, El, Icon, ScrollSpec, Transition
 
 use crate::app::State;
 use crate::icons as ic;
-use crate::phone_style::{self as style, EDGE, LEAD, RIGHT, RULE, TARGET};
+use crate::phone_style::{self as style, EDGE, LEAD, RIGHT, TARGET};
 use crate::theme::Tokens;
 
 pub fn glyph(i: &'static Icon, size: f32, c: Color) -> El { icon(i, size).color(c) }
 
 /// A 1 px line in the text column.
 pub fn hairline(color: Color) -> El { row().w_full().pl(EDGE).pr(RIGHT).child(el().grow(1.0).h(1.0).fill(color)) }
+
+/// Where a session works, when that is not the main checkout, and its subagents working of all: the second line
+/// of a session's row. None leaves the row on one line.
+pub fn place_line(s: &State, ses: &crate::model::Session, offline: bool, t: &Tokens) -> Option<El> {
+    let place = s.row_place(&ses.project_id, &ses.directory);
+    let agents = crate::ui::subagent_count(&s.model, &ses.id, offline);
+    if place.is_none() && agents.is_none() { return None; }
+    let font = style::note(400.0);
+    let mut line = row().w_full().gap(5.0).center_y();
+    if let Some((label, linked)) = place {
+        if linked { line = line.child(glyph(&ic::WORKTREE, 14.0, t.muted).key(format!("row-worktree-{}", ses.id))); }
+        line = line.child(text(if linked { label } else { format!("⌥ {label}") }).font(font).color(t.muted).truncate().shrink().min_w(0.0));
+    }
+    line = line.child(el().grow(1.0));
+    if let Some((working, total)) = agents {
+        let ink = if working > 0 { t.text } else { t.muted };
+        line = line.child(glyph(&ic::BRANCH, 13.0, ink))
+            .child(text(format!("{working}/{total}")).font(style::time()).color(ink).key(format!("row-subagents-{}", ses.id)));
+    }
+    Some(line)
+}
 
 /// An amber diamond, the one mark of "needs you".
 pub fn diamond(t: &Tokens, size: f32) -> El {
@@ -24,11 +45,6 @@ pub fn diamond(t: &Tokens, size: f32) -> El {
 /// `child` centred on the column of marks in a box `h` high.
 pub fn lead(child: El, top: f32, h: f32) -> El {
     el().absolute(LEAD - 22.0, top).size(44.0, h).center().child(child)
-}
-
-/// The amber rule down the left side of a waiting request.
-pub fn request_rule(t: &Tokens) -> El {
-    el().pin(Some(0.0), Some(0.0), None, Some(0.0)).w(RULE).fill(t.warning).a11y_hidden()
 }
 
 // ------------------------------------------------------------------------------------------ bars
@@ -53,7 +69,7 @@ pub fn compact_bar(t: &Tokens, top: f32, back: Option<El>, title: Option<String>
     let mut middle = col().grow(1.0).shrink().min_w(0.0).justify_center();
     if let Some(title) = title {
         let mut words = col().key("bar-words").w_full().gap(1.0).transition(Transition::opacity())
-            .child(text(title).font(style::list(700.0)).color(t.text).truncate().key("title"));
+            .child(text(title).font(style::bar()).color(t.text).truncate().key("title"));
         if let Some(sub) = sub { words = words.child(sub); }
         middle = middle.child(words);
     }
@@ -68,7 +84,7 @@ pub fn compact_bar(t: &Tokens, top: f32, back: Option<El>, title: Option<String>
 
 /// A 44 pt button holding one icon.
 pub fn icon_target(i: &'static Icon, label: &str, size: f32, t: &Tokens) -> El {
-    el().size(TARGET, TARGET).radius(22.0).center().role("button").label(label.to_owned()).hover_fill(t.hover)
+    el().size(TARGET, TARGET).radius(style::BUTTON_RADIUS).center().role("button").label(label.to_owned()).hover_fill(t.hover)
         .press_fill(style::pressed(t, t.canvas))
         .child(glyph(i, size, t.text))
 }
@@ -78,8 +94,8 @@ pub fn icon_target(i: &'static Icon, label: &str, size: f32, t: &Tokens) -> El {
 pub fn section_head(key: String, title: &str, count: usize, pad_top: f32, t: &Tokens) -> El {
     row().key(key).w_full().pl(EDGE).pr(RIGHT).pt(pad_top).pb(4.0).center_y()
         .label(format!("{title}, {count}"))
-        .child(text(title.to_owned()).font(style::small(500.0)).color(t.muted).grow(1.0))
-        .child(text(count.to_string()).font(style::small(400.0)).color(t.muted))
+        .child(text(title.to_owned()).font(style::note(500.0)).color(t.muted).grow(1.0))
+        .child(text(count.to_string()).font(style::note(400.0)).color(t.muted))
 }
 
 // ------------------------------------------------------------------------------------------ pending inputs
@@ -90,7 +106,7 @@ pub fn pending(s: &State, t: &Tokens) -> Option<El> {
     let (items, held) = s.inputs.by_session.get(sid).filter(|(v, _)| !v.is_empty())?;
     let action = |key: &'static str, label: &'static str, id: &str, action: &'static str| {
         let id = id.to_owned();
-        el().key(key).min_h(TARGET).min_w(TARGET).center().radius(8.0).role("button").label(label)
+        el().key(key).min_h(TARGET).min_w(TARGET).center().radius(style::BUTTON_RADIUS).role("button").label(label)
             .press_fill(style::pressed(t, t.canvas))
             .on_press(move |s: &mut State| crate::compose::input_action(s, &id, action))
     };

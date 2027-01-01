@@ -950,7 +950,7 @@ pub fn stage(s: &State, k: &Kit, t: &Tokens, win: (f32, f32), layer: &mut Vec<El
         "↑↓ scroll · space talk · esc dismiss".to_owned()
     };
     let scroll = s.manager_ui.card_scroll.clone();
-    let panel = col().key("manager-card").w(width).max_h(max_h).padding(16.0).gap(10.0).radius(8.0)
+    let panel = col().key("manager-card").w(width).max_h(max_h).padding(16.0).gap(10.0).radius(crate::metrics::RADIUS_CARD)
         .fill(t.raised).border(1.0, t.border_strong).on_press(|_: &mut State| {})
         .child(title_row)
         .child(col().key("manager-card-body").w_full().max_h(body_h).scroll(ScrollSpec::default())

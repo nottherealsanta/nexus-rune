@@ -164,7 +164,7 @@ pub fn wrap_tile(
 ) -> El {
     let menu_key = format!("rail-popup-{pid}");
     let anchor_key = format!("{menu_key}-trigger");
-    let trigger = row().key(anchor_key.clone()).w_full().child(tile);
+    let trigger = row().key(anchor_key.clone()).w_full().justify_center().child(tile);
     if s.rail_hover.open.as_deref() != Some(pid) {
         return trigger;
     }
@@ -314,7 +314,7 @@ pub fn wrap_usage(
     }
     let body = popover_card("Provider usage", rows, t).key("rail-usage-popup");
     HoverCard::new("rail-usage-popup")
-        .trigger(button)
+        .trigger(row().w_full().justify_center().child(button))
         .open(s.usage_hover.open)
         .placement(Placement::Right)
         .gutter(8.0)

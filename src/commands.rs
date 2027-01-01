@@ -891,16 +891,7 @@ pub fn current_question(s: &State) -> Option<crate::model::Question> {
 }
 
 /// Sessions with a waiting approval or question outside the viewed session's tree, for `waiting.go_to`.
-pub fn other_waits(s: &State) -> Vec<String> {
-    let viewed = s.model.selected();
-    let mut ids: Vec<String> = s.model.approvals.values().map(|a| a.session_id.clone())
-        .chain(s.model.questions.values().map(|q| q.session_id.clone()))
-        .filter(|sid| !viewed.is_some_and(|v| s.model.in_tree(sid, v)) && s.model.sessions.contains_key(sid))
-        .collect();
-    ids.sort();
-    ids.dedup();
-    ids
-}
+pub fn other_waits(s: &State) -> Vec<String> { crate::ui::waiting_elsewhere(&s.model) }
 
 fn focus_wait(s: &State, tx: &mut Tx, w: &Wait) {
     match w {

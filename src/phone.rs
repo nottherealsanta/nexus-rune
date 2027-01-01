@@ -13,6 +13,7 @@ use wasm_bindgen::JsCast;
 use serde_json::{Value, json};
 
 use crate::app::State;
+use crate::fmt;
 use crate::model::{Approval, Message, Part};
 use crate::net;
 use crate::panes::encode;
@@ -82,25 +83,20 @@ pub fn swipe_back(dx: f32, dy: f32) -> bool { dx > 56.0 && dx > dy.abs() * 1.6 }
 
 pub struct Section<T> { pub id: &'static str, pub title: &'static str, pub items: Vec<T> }
 
-/// Needs you / Running / Recent, each item once, in the order given; empty sections are left out.
-pub fn sections<T>(items: Vec<T>, waiting: impl Fn(&T) -> bool, running: impl Fn(&T) -> bool) -> Vec<Section<T>> {
+/// Needs you, Working, New since you looked and Earlier, each item once, in the order given; empty ones are left out.
+pub fn sections<T>(items: Vec<T>, waiting: impl Fn(&T) -> bool, running: impl Fn(&T) -> bool, new: impl Fn(&T) -> bool) -> Vec<Section<T>> {
     let mut out = vec![
         Section { id: "needs", title: "Needs you", items: Vec::new() },
-        Section { id: "running", title: "Running", items: Vec::new() },
-        Section { id: "recent", title: "Recent", items: Vec::new() },
+        Section { id: "running", title: "Working", items: Vec::new() },
+        Section { id: "results", title: "New since you looked", items: Vec::new() },
+        Section { id: "recent", title: "Earlier", items: Vec::new() },
     ];
     for it in items {
-        let at = if waiting(&it) { 0 } else if running(&it) { 1 } else { 2 };
+        let at = if waiting(&it) { 0 } else if running(&it) { 1 } else if new(&it) { 2 } else { 3 };
         out[at].items.push(it);
     }
     out.retain(|s| !s.items.is_empty());
     out
-}
-
-/// `2 subagents · 1 running`, or "" for a session with none.
-pub fn subagents_text(total: usize, running: usize) -> String {
-    if total == 0 { return String::new(); }
-    format!("{total} subagent{}{}", if total == 1 { "" } else { "s" }, if running > 0 { format!(" · {running} running") } else { String::new() })
 }
 
 /// A session and everything below it.
@@ -150,7 +146,7 @@ pub fn waiting_count(s: &State) -> usize {
     s.model.sessions.values().filter(|x| x.parent_id.is_none() && !x.archived && s.model.needs_you(&x.id)).count()
 }
 
-/// The root session other than the open one's that waits on you, for the conversation's pill (and how many wait).
+/// The root session other than the open one's that waits on you, for the mark beside Back (and how many wait).
 pub fn other_waiting(s: &State) -> Option<(String, usize)> {
     let open = s.model.selected().map(|id| s.model.root_of(id).to_owned());
     let mut v: Vec<&crate::model::Session> = s.model.sessions.values()
@@ -166,21 +162,21 @@ pub fn other_waiting(s: &State) -> Option<(String, usize)> {
 pub enum Tone { Warning, Info, Muted }
 
 pub fn status(waiting: bool, running: bool, archived: bool) -> (&'static str, Tone) {
-    if waiting { ("Waiting on you", Tone::Warning) }
+    if waiting { ("Waiting for you", Tone::Warning) }
     else if running { ("Working", Tone::Info) }
     else { (if archived { "Archived" } else { "Idle" }, Tone::Muted) }
 }
 
 /// The rows a phone timeline keeps: user messages, agent replies, older-history control, error diagnostics, tool
-/// groups (as one summary row, only when they hold a tool) and subagent cards. Thoughts, notices and footers stay
+/// groups (as one summary row, only when they hold a tool) and subagent cards. Thoughts and notices stay
 /// on the desktop.
 pub fn keeps(row: &Row) -> bool {
     match row {
         Row::User { .. } | Row::Pending { .. } | Row::Text { .. } | Row::Older { .. } | Row::Child { .. }
-        | Row::Handoff { .. } | Row::Compacting { .. } | Row::Divider { .. } => true,
+        | Row::Handoff { .. } | Row::Compacting { .. } | Row::Divider { .. } | Row::Footer { .. } => true,
         Row::Activity { items, .. } => items.iter().any(|i| matches!(i, Item::Tool(_))),
         Row::Diag { tone, .. } => *tone == rows::Tone::Error,
-        Row::Notice { .. } | Row::Thought(_) | Row::Footer { .. } => false,
+        Row::Notice { .. } | Row::Thought(_) => false,
     }
 }
 
@@ -195,7 +191,7 @@ pub fn child_status(state: ChildState) -> (&'static str, Tone) {
     }
 }
 
-/// A tool group's summary row: counts (`3 commands, 1 read`), its `+N −M` diff, and the status word, in the
+/// A tool group's summary row: what was done (`Ran 3 commands, read 1 file`), its `+N −M` diff, and the status word, in the
 /// order the user acts on it: waiting outranks running.
 pub struct GroupSummary { pub counts: String, pub add: usize, pub del: usize, pub failed: usize, pub word: &'static str, pub tone: Tone }
 
@@ -210,7 +206,56 @@ pub fn group_summary(items: &[Item], running: bool, waiting: bool) -> GroupSumma
         }
     }
     let (word, tone) = if waiting && running { ("Waiting", Tone::Warning) } else if running { ("Working", Tone::Info) } else { ("Done", Tone::Muted) };
-    GroupSummary { counts: rows::activity_summary(items), add, del, failed, word, tone }
+    GroupSummary { counts: done_text(items), add, del, failed, word, tone }
+}
+
+/// What the finished tools of a group did, in the order they first ran: `Read 4 files, searched twice`.
+pub fn done_text(items: &[Item]) -> String {
+    let mut done: Vec<(&str, usize, HashSet<String>)> = Vec::new();
+    for item in items {
+        let Item::Tool(t) = item else { continue };
+        if t.state == rows::ToolState::Running { continue; }
+        let kind = match t.name.as_str() {
+            "write" | "patch" => "edit",
+            "firecrawl" => "web_fetch",
+            n @ ("bash" | "read" | "edit" | "code" | "ask" | "web_search" | "web_fetch") => n,
+            _ => "",
+        };
+        let at = done.iter().position(|d| d.0 == kind).unwrap_or_else(|| { done.push((kind, 0, HashSet::new())); done.len() - 1 });
+        done[at].1 += 1;
+        // Reads and edits count the files they touch.
+        let args: Value = serde_json::from_str(&t.args).unwrap_or(Value::Null);
+        done[at].2.insert(args.get("path").or_else(|| args.get("file_path")).and_then(Value::as_str).map_or_else(|| t.id.clone(), str::to_owned));
+    }
+    let times = |n: usize| match n { 1 => "once".to_owned(), 2 => "twice".to_owned(), n => format!("{n} times") };
+    let text = done.iter().map(|(kind, n, files)| match *kind {
+        "bash" => format!("ran {}", fmt::plural(*n, "command")),
+        "read" => format!("read {}", fmt::plural(files.len(), "file")),
+        "edit" => format!("edited {}", fmt::plural(files.len(), "file")),
+        "code" => format!("ran {}", fmt::plural(*n, "cell")),
+        "ask" => format!("asked {}", fmt::plural(*n, "question")),
+        "web_search" => format!("searched {}", times(*n)),
+        "web_fetch" => format!("read {}", fmt::plural(*n, "page")),
+        _ => format!("used {}", fmt::plural(*n, "tool")),
+    }).collect::<Vec<_>>().join(", ");
+    rows::capitalise(&text)
+}
+
+/// What the newest running tool is doing, for the one live line: `Editing phone_connect.rs`.
+pub fn doing(items: &[Item]) -> Option<String> {
+    let t = items.iter().rev().find_map(|i| match i { Item::Tool(t) if t.state == rows::ToolState::Running => Some(t), _ => None })?;
+    let args: Value = serde_json::from_str(&t.args).unwrap_or(Value::Null);
+    let arg = |keys: &[&str]| keys.iter().find_map(|k| args.get(*k).and_then(Value::as_str)).map(one_line).filter(|v| !v.is_empty());
+    let file = || arg(&["path", "file_path"]).map(|p| p.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_owned());
+    let (verb, what) = match t.name.as_str() {
+        "bash" => ("Running", arg(&["command", "cmd"])),
+        "read" => ("Reading", file()),
+        "edit" | "patch" | "write" => ("Editing", file()),
+        "web_search" => ("Searching", arg(&["query"])),
+        "web_fetch" | "firecrawl" => ("Reading", arg(&["url"])),
+        other => return Some(format!("Using {}", rows::verb(other))),
+    };
+    Some(match what { Some(what) => format!("{verb} {what}"), None => format!("{verb}…") })
 }
 
 fn one_line(s: &str) -> String {
@@ -791,13 +836,17 @@ pub fn finish(s: &mut State, tx: &mut Tx) {
     restore(s, tx);
 }
 
+/// The new-session sheet is open: it lies over the Sessions list rather than sliding in as a page.
+pub fn drafting(s: &State) -> bool { route(s) == Route::Conversation(None) }
+
 /// Run a navigation the user tapped: a deeper page slides in over the one it came from.
 pub fn push(s: &mut State, tx: &mut Tx, open: impl FnOnce(&mut State, &mut Tx)) {
     capture_anchors(s, tx);
     finish(s, tx);
     let before = depth(s);
     open(s, tx);
-    if s.is_phone() && depth(s) > before {
+    if drafting(s) { s.phone.sheet.reset(); tx.animated(); }
+    else if s.is_phone() && depth(s) > before {
         tx.instant();
         let reduced = reduced(s);
         let m = &mut s.phone.motion;
@@ -812,6 +861,7 @@ pub fn push(s: &mut State, tx: &mut Tx, open: impl FnOnce(&mut State, &mut Tx)) 
 pub fn pop(s: &mut State, tx: &mut Tx) {
     finish(s, tx);
     if back_route(s).is_none() { return; }
+    if drafting(s) { tx.blur(); tx.animated(); return back(s); }
     tx.instant();
     tx.blur();
     s.phone.send_choice = false;
@@ -845,7 +895,7 @@ pub fn drag(s: &mut State, d: &mut rune::Drag, tx: &mut Tx) {
     if d.phase == Phase::Up { return release(s, (!d.cancelled()).then_some(d.velocity[0]), tx); }
     let begins = d.phase == Phase::Move && d.dx > 6.0 && d.dx > d.dy.abs() * 1.2;
     if s.phone.motion.moving.is_none() {
-        if !begins || back_route(s).is_none() { return tx.live_only(); }
+        if !begins || back_route(s).is_none() || drafting(s) { return tx.live_only(); }
         tx.blur();
         s.phone.send_choice = false;
         let reduced = reduced(s);
@@ -1064,7 +1114,7 @@ pub struct ManagerChat {
     pub error: Option<String>,
     pub consent: Option<Consent>,
     pub waiting_text: Option<String>,
-    pub card: Vec<String>,
+    pub card: Vec<CardLine>,
     pub busy: bool,
     pub client: String,
     pub voice_off: bool,
@@ -1092,18 +1142,25 @@ pub fn manager_consent(status: Option<&Value>) -> Option<Consent> {
     })
 }
 
-/// A card's lines: its title and the titles of its rows (a sessions card) or board columns.
-pub fn card_lines(card: &Value) -> Vec<String> {
+/// A line of the Manager's card: a heading, or a row, which opens the session it names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardLine { pub text: String, pub session: Option<String> }
+
+/// A card's lines: its title and its rows (a sessions card) or board columns.
+pub fn card_lines(card: &Value) -> Vec<CardLine> {
+    let head = |text: String| CardLine { text, session: None };
     let mut out = Vec::new();
-    if let Some(t) = card.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()) { out.push(t.to_owned()); }
-    let row = |r: &Value| r.get("title").and_then(Value::as_str).map(|t| format!("{}{}", r.get("n").and_then(Value::as_i64).map(|n| format!("{n}. ")).unwrap_or_default(), t));
+    if let Some(t) = card.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()) { out.push(head(t.to_owned())); }
+    let row = |r: &Value| r.get("title").or_else(|| r.get("handle")).and_then(Value::as_str).map(|t| CardLine {
+        text: t.to_owned(), session: r.get("session_id").and_then(Value::as_str).map(str::to_owned),
+    });
     if let Some(rows) = card.get("rows").and_then(Value::as_array) { out.extend(rows.iter().filter_map(row)); }
     if let Some(cols) = card.get("columns").and_then(Value::as_object) {
         let rank = |n: &str| ["needs_you", "running", "finished"].iter().position(|x| *x == n).unwrap_or(9);
         let mut cols: Vec<_> = cols.iter().collect();
         cols.sort_by_key(|(n, _)| rank(n));
         for (name, rows) in cols {
-            out.push(name.replace('_', " ").to_uppercase());
+            out.push(head(rows::capitalise(&name.replace('_', " "))));
             out.extend(rows.as_array().into_iter().flatten().filter_map(row));
         }
     }
@@ -1427,19 +1484,12 @@ mod tests {
     }
 
     #[test]
-    fn sessions_fall_into_needs_running_and_recent_once_each_in_order() {
-        let items = vec![("recent", false, false), ("both", true, true), ("running", false, true), ("waiting", true, false), ("old", false, false)];
-        let s = sections(items, |x| x.1, |x| x.2);
+    fn sessions_fall_into_their_groups_once_each_in_order() {
+        let items = vec![("read", false, false), ("both", true, true), ("running", false, true), ("waiting", true, false), ("new", false, false)];
+        let s = sections(items, |x| x.1, |x| x.2, |x| x.0 == "new" || x.0 == "running");
         let flat: Vec<(&str, Vec<&str>)> = s.iter().map(|g| (g.title, g.items.iter().map(|x| x.0).collect())).collect();
-        assert_eq!(flat, [("Needs you", vec!["both", "waiting"]), ("Running", vec!["running"]), ("Recent", vec!["recent", "old"])]);
-        assert!(sections(Vec::<u8>::new(), |_| false, |_| false).is_empty());
-    }
-
-    #[test]
-    fn a_root_row_counts_its_subagents() {
-        assert_eq!(subagents_text(0, 0), "");
-        assert_eq!(subagents_text(1, 0), "1 subagent");
-        assert_eq!(subagents_text(3, 1), "3 subagents · 1 running");
+        assert_eq!(flat, [("Needs you", vec!["both", "waiting"]), ("Working", vec!["running"]), ("New since you looked", vec!["new"]), ("Earlier", vec!["read"])]);
+        assert!(sections(Vec::<u8>::new(), |_| false, |_| false, |_| false).is_empty());
     }
 
     #[test]
@@ -1468,7 +1518,7 @@ mod tests {
 
     #[test]
     fn the_header_status_puts_waiting_before_working() {
-        assert_eq!(status(true, true, false).0, "Waiting on you");
+        assert_eq!(status(true, true, false).0, "Waiting for you");
         assert_eq!(status(false, true, false), ("Working", Tone::Info));
         assert_eq!(status(false, false, true).0, "Archived");
         assert_eq!(status(false, false, false).0, "Idle");
@@ -1512,7 +1562,7 @@ mod tests {
     fn a_tool_group_is_one_summary_with_counts_diff_and_status() {
         let items = [tool("bash", None), tool("bash", None), tool("edit", Some("--- a\n+++ b\n+x\n+y\n-z\n"))];
         let g = group_summary(&items, false, false);
-        assert_eq!(g.counts, "2 commands, 1 edit");
+        assert_eq!(g.counts, "Ran 2 commands, edited 1 file");
         assert_eq!((g.add, g.del, g.word, g.tone), (2, 1, "Done", Tone::Muted));
         let w = group_summary(&items, true, true);
         assert_eq!((w.word, w.tone), ("Waiting", Tone::Warning));
@@ -1522,16 +1572,31 @@ mod tests {
             Item::Tool(ToolItem { key: "k2".into(), id: "i2".into(), name: "read".into(), args: "{}".into(), state: rows::ToolState::Error, output: None, diff: None, media: Vec::new(), sidechain: None, duration: None, fork_id: None, live: false }),
         ];
         let fg = group_summary(&failed, false, false);
-        assert_eq!(fg.counts, "1 command, 1 read");
+        assert_eq!(fg.counts, "Ran 1 command, read 1 file");
         assert_eq!(fg.failed, 1);
         assert_eq!((fg.word, fg.tone), ("Done", Tone::Muted));
+    }
+
+    #[test]
+    fn finished_tools_are_a_sentence_and_the_running_one_is_a_line_of_its_own() {
+        let at = |name: &str, args: Value, state: rows::ToolState| match tool(name, None) { Item::Tool(t) => Item::Tool(ToolItem { args: args.to_string(), state, ..t }), other => other };
+        let done = |name: &str, args: Value| at(name, args, rows::ToolState::Done);
+        let mut items = vec![done("read", json!({"path": "a"})), done("read", json!({"path": "b"})), done("read", json!({"path": "a"})), done("web_search", json!({"query": "x"})), done("web_search", json!({"query": "y"}))];
+        assert_eq!(done_text(&items), "Read 2 files, searched twice", "a file read twice counts once");
+        assert_eq!(doing(&items), None);
+        items.push(at("edit", json!({"path": "src/phone_connect.rs"}), rows::ToolState::Running));
+        assert_eq!(done_text(&items), "Read 2 files, searched twice", "the running tool is not done");
+        assert_eq!(doing(&items).as_deref(), Some("Editing phone_connect.rs"));
+        assert_eq!(doing(&[at("bash", json!({"command": "cargo test\n--all"}), rows::ToolState::Running)]).as_deref(), Some("Running cargo test …"));
+        assert_eq!(doing(&[at("read", json!({}), rows::ToolState::Running)]).as_deref(), Some("Reading…"));
+        assert_eq!(done_text(&[]), "");
     }
 
     #[test]
     fn only_messages_replies_summaries_and_subagents_are_kept() {
         let t = Row::Thought(rows::Thought { key: "t".into(), text: "x".into(), running: false });
         assert!(!keeps(&t));
-        assert!(!keeps(&Row::Footer { key: "f".into(), text: "x".into(), details: Vec::new(), copy: String::new(), copy_all: String::new() }));
+        assert!(keeps(&Row::Footer { key: "f".into(), text: "x".into(), details: Vec::new(), copy: String::new(), copy_all: String::new() }));
         assert!(!keeps(&Row::Notice { key: "n".into(), text: "x".into(), subagent: None }));
         assert!(keeps(&Row::Text { key: "a".into(), text: "hi".into(), live: false }));
         assert!(keeps(&Row::Diag { key: "d".into(), text: "x".into(), tone: rows::Tone::Error }));
@@ -1611,8 +1676,9 @@ mod tests {
 
     #[test]
     fn manager_cards_show_their_rows_and_columns() {
-        let card = json!({"type": "sessions", "title": "Waiting", "rows": [{"n": 1, "title": "Fix tests"}, {"n": 2, "title": "Docs"}]});
-        assert_eq!(card_lines(&card), ["Waiting", "1. Fix tests", "2. Docs"]);
-        assert!(card_lines(&json!({"type": "board", "columns": {"waiting": [{"n": 1, "title": "A"}]}})).contains(&"WAITING".to_owned()));
+        let card = json!({"type": "sessions", "title": "Waiting", "rows": [{"n": 1, "title": "Fix tests", "session_id": "s1"}, {"n": 2, "title": "Docs"}]});
+        let line = |text: &str, session: Option<&str>| CardLine { text: text.into(), session: session.map(str::to_owned) };
+        assert_eq!(card_lines(&card), [line("Waiting", None), line("Fix tests", Some("s1")), line("Docs", None)]);
+        assert!(card_lines(&json!({"type": "board", "columns": {"needs_you": [{"n": 1, "title": "A"}]}})).contains(&line("Needs you", None)));
     }
 }

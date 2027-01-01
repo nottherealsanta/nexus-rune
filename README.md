@@ -194,7 +194,9 @@ open that session. The composer’s subagent count and `/subagents`
 open the tab directly on desktop.
 In split layouts, navigating into a subagent or back to its root changes only that group's session view.
 
-The left sidebar groups sessions under **Today**, **Yesterday** and **Earlier** by the local calendar date of the last user message (creation date when there is none); Yesterday is the previous calendar day, not the last 36 hours. A **Subagents** section below the list follows the viewed session tree: direct children with their own children indented, siblings sorted by latest user or parent message (launch time before one arrives), the timeline's agent-coloured activity marks, `N active` in the header, a status line per row (`Working`, `Waiting for approval`, `Waiting for answer`, `Waiting on child`, `Disconnected`, `Failed`, `Finished`, age after it) and a `↑` parent row; one press opens a row. A folder link that cannot be revealed says why in the notice and neither changes the workspace nor opens a file. **Copy Path** (right-click menu and `copy.file_path`) copies the selected file or folder's full path.
+How everything looks, and the colours, are in Nexus Prime's [DESIGN.md](https://github.com/nottherealsanta/nexus/blob/main/DESIGN.md); the phone's own rules are in [docs/phone-design.md](docs/phone-design.md).
+
+The left sidebar lists sessions under **Needs you** and **Working** (with counts), then **Today**, **Yesterday** and **Earlier** by the local calendar date of the last user message (creation date when there is none); Yesterday is the previous calendar day, not the last 36 hours. A row has its mark, title and time; a second line appears only for a branch other than `main` or `master`, a linked worktree, subagents (working of all, `2/12`), running shells beside another mark, or a search hit. Sessions, Files and Git are icons at the sidebar's right edge in the top bar, which also holds the session tabs of an unsplit window; **◆ 1 needs you** there goes to another session that waits. A **Subagents** section below the list follows the viewed session tree: direct children with their own children indented, siblings sorted by latest user or parent message (launch time before one arrives), the timeline's agent-coloured activity marks, `N active` in the header, a status line per row (`Working`, `Waiting for approval`, `Waiting for answer`, `Waiting on child`, `Disconnected`, `Failed`, `Finished`, age after it) and a `↑` parent row; one press opens a row. A folder link that cannot be revealed says why in the notice and neither changes the workspace nor opens a file. **Copy Path** (right-click menu and `copy.file_path`) copies the selected file or folder's full path.
 
 While a session is working, the composer shows Interrupt only when it has no message or active dictation.
 Typing, attaching an image, or starting dictation switches it to Send. Sending during dictation waits for the
@@ -350,9 +352,9 @@ Conflicted rows open the file and offer Accept current, Accept incoming and Mark
 reporting `markers_left`). During rebase, cherry-pick, revert or bisect a banner names the operation and says to
 finish or abort it in a terminal; the mutations Core refuses are disabled.
 
-The composer's location line reads `[worktree icon] path  branch  ↓N ↑M` (the icon only in a linked worktree) and
+The composer's location line reads `[worktree icon] path  branch  ↓N ↑M` (the icon only in a linked worktree, and no branch on `main` or `master`) and
 shows the session's own checkout and its counts, reading that checkout's status itself when Source Control shows
-another one; pressing the branch, counts or Publish switches Source Control there first. The pane footer and that line both carry the branch and sync controls: the branch name (or short
+another one; pressing the branch, counts or Publish switches Source Control there first. Kernels, shells, browser tabs and subagents sit in the middle of the line as icon and number. The pane footer and that line both carry the branch and sync controls: the branch name (or short
 sha when detached) opens the branch picker with Switch, Create branch…, Create from…, Checkout remote branch and the
 worktrees; the sync button shows `↓N ↑M` and runs `sync`, or **Publish** for a single-remote push proposal. A spinner
 shows while the action runs; a failure shows a short error and **Show output**. The Stash menu offers Stash, Stash

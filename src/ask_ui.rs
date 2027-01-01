@@ -51,11 +51,11 @@ pub fn hints(s: &State, q: &Question, field: bool) -> Vec<(String, String)> {
 }
 
 fn button(key: String, label: &str, primary: bool, disabled: bool, look: &Look, t: &Tokens) -> El {
-    let (fill, fg) = if primary { (t.text, t.canvas) } else { (rune::Color::TRANSPARENT, t.secondary) };
-    let b = el().key(key).min_h(if look.phone { 44.0 } else { 28.0 }).px(12.0).radius(6.0).center().fill(fill)
+    let (fill, fg) = if primary { (t.contrast, t.on_contrast) } else { (rune::Color::TRANSPARENT, t.text) };
+    let b = el().key(key).min_h(if look.phone { 44.0 } else { 34.0 }).px(12.0).radius(crate::metrics::RADIUS_CONTROL).center().fill(fill)
         .role("button").label(label.to_owned()).disabled(disabled)
         .child(text(label.to_owned()).font(look.med).color(fg).truncate());
-    if primary { b } else { b.border(1.0, t.border).hover_fill(t.hover) }
+    if primary { b } else { b.border(1.0, t.border_strong).hover_fill(t.hover) }
 }
 
 fn option_row(s: &State, q: &Question, item: &QuestionItem, at: usize, i: usize, look: &Look, t: &Tokens) -> El {
@@ -81,8 +81,8 @@ fn option_row(s: &State, q: &Question, item: &QuestionItem, at: usize, i: usize,
         if on { ring.child(el().size(8.0, 8.0).radius(4.0).fill(tint)) } else { ring }
     };
     let r = row().key(format!("opt-{}-{}-{}", q.id, item.id, o.id)).w_full().min_h(look.row_h).gap(8.0).items_start()
-        .px(10.0).py(4.0).radius(3.0)
-        .fill(if cursor { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+        .px(10.0).py(4.0).radius(crate::metrics::RADIUS_SMALL)
+        .fill(if cursor { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
         .role(if item.multiple { "checkbox" } else { "radio" }).checked(on).disabled(sent)
         .child(el().h(20.0).center().child(marker))
         .child(text(number).font(look.mono).color(t.muted).w(10.0));
@@ -133,12 +133,9 @@ fn phone_card(s: &State, q: &Question, viewed: &str, t: &Tokens) -> El {
     let review = ask::is_review(s, q);
     let sent = s.answering.contains(&q.id);
     let item = q.items.get(at).filter(|_| !review);
-    let head = style::heading();
     let said = item.map_or_else(|| "Review your answers".to_owned(), |i| i.question.clone());
     let inset = |e: El| e.pl(style::EDGE).pr(style::RIGHT);
-    let mut card = col().key(format!("question-{}", q.id)).w_full().pt(14.0).pb(14.0)
-        .fill(t.canvas).border_sides([style::RULE, 0.0, 0.0, 0.0], t.warning)
-        .child(inset(col().w_full()).child(text(said).font(head).color(t.text).wrap().selectable(true)));
+    let mut card = crate::phone_ui::sheet(format!("question-{}", q.id), said, true, t);
 
     let mut notes: Vec<String> = Vec::new();
     if total > 1 { notes.push(if review { format!("{total} questions") } else { format!("Question {} of {total}", at + 1) }); }
@@ -198,18 +195,19 @@ pub fn card(s: &State, q: &Question, viewed: &str, _k: &Kit, t: &Tokens, look: &
     let sent = s.answering.contains(&q.id);
     let item = q.items.get(at).filter(|_| !review);
     let multi = item.is_some_and(|i| i.multiple && !i.options.is_empty());
-    let rail = if multi { t.violet } else if total > 1 { t.text } else { t.accent };
 
-    let mut card = col().key(format!("question-{}", q.id)).w_full().gap(10.0).padding(14.0).fill(t.raised)
-        .radius(4.0).border_sides([0.0, 0.0, 0.0, 3.0], rail);
-    card = card.child(row().gap(8.0).center_y()
-        .child(text("◆").font(look.body).color(rail))
-        .child(text("Nexus asks").font(look.med).color(t.text)));
+    // The approval card's frame and head (Nexus Prime's DESIGN.md, "Cards that ask").
+    let mut card = col().key(format!("question-{}", q.id)).w_full().gap(10.0).px(19.0).py(17.0).fill(t.panel)
+        .radius(crate::metrics::RADIUS_CARD).border(1.0, t.border);
+    let mut head = row().w_full().gap(11.0).center_y().child(crate::ui::needs_mark(t, 9.0))
+        .child(text("Nexus asks").font(rune::TextStyle::new(17.0, 700.0).lh(24.0)).color(t.text).grow(1.0));
+    if let Some(waited) = crate::ui::request_waited(s, &q.session_id) { head = head.child(text(waited).font(look.note).color(t.muted).key("waited")); }
+    card = card.child(head);
 
-    let mut sub = String::from("waiting on you");
-    if review { sub.push_str(&format!(" · review · {total} questions")); }
-    else if total > 1 { sub.push_str(&format!(" · question {} of {total}", at + 1)); }
-    let mut line = row().w_full().gap(8.0).center_y().flex_wrap().child(text(sub).font(look.note).color(t.muted));
+    let sub = if review { format!("Review · {total} questions") } else if total > 1 { format!("Question {} of {total}", at + 1) } else { String::new() };
+    let about = !sub.is_empty() || q.session_id != viewed;
+    let mut line = row().w_full().gap(8.0).center_y().flex_wrap();
+    if !sub.is_empty() { line = line.child(text(sub).font(look.note).color(t.muted)); }
     if q.session_id != viewed {
         let title = s.model.sessions.get(&q.session_id).map(|x| x.title.as_str()).filter(|x| !x.is_empty()).unwrap_or("child");
         let child_id = q.session_id.clone();
@@ -218,7 +216,7 @@ pub fn card(s: &State, q: &Question, viewed: &str, _k: &Kit, t: &Tokens, look: &
             .child(text(format!("in child: {title}")).font(look.note).color(t.secondary))
             .on_press(move |s: &mut State| app::open_session(s, child_id.clone())));
     }
-    card = card.child(line);
+    if about { card = card.child(line); }
 
     let mut body = col().w_full().gap(6.0);
     if review {

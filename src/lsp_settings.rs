@@ -236,7 +236,7 @@ fn switched(s: &mut State, r: Result<Value, String>) {
 }
 
 fn button(label: &str, name: String, key: String, t: &Tokens) -> El {
-    el().key(key).h(30.0).px(12.0).w_fit().center().radius(8.0)
+    el().key(key).h(30.0).px(12.0).w_fit().center().radius(crate::metrics::RADIUS_CONTROL)
         .fill(t.panel).border(1.0, t.border).hover_fill(t.raised).role("button").label(name)
         .child(text(label.to_owned()).font(BASE).color(t.text))
 }

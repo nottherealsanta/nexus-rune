@@ -313,6 +313,6 @@ fn a_too_narrow_window_shows_only_the_focused_group_and_says_how_many_are_hidden
 
 #[test]
 fn pressing_the_active_session_tab_opens_the_rename_field() {
-    let r = run_client("tab-rename", r#"[{"t":1.6,"type":"tap","x":450,"y":64}]"#, "2.4");
+    let r = run_client("tab-rename", r#"[{"t":1.6,"type":"tap","x":380,"y":23}]"#, "2.4");
     assert!(r.keyed("rename-input"), "the active tab press did not open rename: {:?}", r.keyed_keys());
 }

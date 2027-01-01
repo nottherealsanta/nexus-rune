@@ -134,21 +134,22 @@ fn the_phone_heads_results_new_results_in_cores_order() {
         s.phone.all_projects = true;
         let mut rt = rune::Runtime::new(s, |s, cx| crate::phone_ui::view(s, cx, false), (390.0, 844.0), rune::Env::new(false, 1.0));
         wait(&mut rt);
-        assert_eq!(label(&rt, "h-results"), "New results, 3");
-        assert!(!has(&rt, "h-needs"));
+        assert_eq!(label(&rt, "h-results"), "New since you looked, 3");
+        assert!(!has(&rt, "h-needs"), "a request names itself");
         let y = |id: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(id)).unwrap().rect[1];
         assert!(y("p-failed") < y("p-done-new") && y("p-done-new") < y("p-done-old"), "failed first, each newest first");
     }
 }
 
 #[test]
-fn the_header_has_no_dot_or_waiting_notice_and_the_command_opens_the_list() {
+fn the_header_counts_the_other_sessions_that_wait_and_the_command_opens_the_list() {
     let _core = fake_core();
     let mut s = state(sessions("d"));
     s.model.approvals.insert("a1".into(), crate::model::Approval { id: "a1".into(), session_id: "d-child".into(), call_id: String::new(), tool: "bash".into(),
         title: None, reason: None, args: json!({}), grantable: true });
     let mut rt = runtime(s);
-    assert!(!has(&rt, "needs-me") && !has(&rt, "waiting-elsewhere"));
+    assert!(has(&rt, "waiting-elsewhere"));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("1 needs you")), "a sub agent's request counts its root once");
     rt.update(|s, tx| crate::commands::run(s, "attention.open", tx));
     wait(&mut rt);
     assert!(rt.state.needs.is_some());

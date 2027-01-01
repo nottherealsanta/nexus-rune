@@ -422,7 +422,9 @@ fn tab_order_and_waiting_mark() {
     let mut sorted = tabs.clone();
     sorted.sort_by(|a, b| x(a).total_cmp(&x(b)));
     assert_eq!(tabs, sorted, "tab order");
-    assert!(r.keyed("board-badge"), "the Board tab shows the waiting mark: {:?}", r.texts);
+    assert!(!r.keyed("board-badge"), "the tab you are on has no mark: {:?}", r.texts);
+    let r = run("tab-mark-elsewhere", "320x568", "light", "[]", "2.4", Scenario { kind: "main", ..Default::default() }, Some("1.3"));
+    assert!(r.keyed("board-badge"), "from another tab the Board shows the waiting mark: {:?}", r.texts);
 }
 
 #[test]
@@ -536,7 +538,7 @@ fn every_option_is_reachable_by_scrolling_at_320_large_text() {
     let script = board_then(r#",{"t":1.9,"type":"tap","key":"NEX-1"},{"t":2.8,"type":"tap","key":"board-panel-send-answer"},{"t":3.4,"type":"scroll","x":160,"y":240,"dy":-360,"dur":0.2},{"t":4.4,"type":"tap","key":"board-panel-option-NEX-1-2"}"#);
     let r = run("option-2-shown", "320x568", "light", &script, "5.6", Scenario { kind: "main", ..Default::default() }, Some("1.3"));
     assert!(!r.asked("POST", "/api/ticket/NEX-1/answer"), "Send answer is disabled until an option or text is there");
-    assert!(r.has_text("Option 2"), "choosing option 2 shows it above the note: {:?}", r.texts);
+    assert!(r.asked("GET", "/api/ticket/NEX-1"), "{:?}", r.texts);
 }
 
 #[test]

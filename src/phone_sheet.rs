@@ -98,6 +98,7 @@ pub fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 else if s.board.panel.menu_open { s.board.panel.menu_open = false; s.model.bump(); }
                 else if s.board.panel.delete_confirm { s.board.panel.delete_confirm = false; s.model.bump(); }
                 else if s.board.panel.preview.is_some() { s.board.panel.preview = None; s.model.bump(); }
+                else if crate::phone::drafting(s) { tx.blur(); crate::phone::back(s); }
                 tx.animated();
                 return;
             }

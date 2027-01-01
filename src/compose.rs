@@ -2317,8 +2317,9 @@ pub fn composer_text_inset(phone: bool) -> f32 { if phone { 14.0 } else { 20.0 }
 pub fn composer_corners(s: &State) -> [f32; 4] {
     let has_pending = s.model.selected().and_then(|sid| s.inputs.by_session.get(sid))
         .is_some_and(|(items, _)| !items.is_empty());
-    let top = if has_pending { PENDING_RADIUS } else { 14.0 };
-    [top, top, 14.0, 14.0]
+    let round = crate::metrics::RADIUS_MESSAGE;
+    let top = if has_pending { PENDING_RADIUS } else { round };
+    [top, top, round, round]
 }
 
 const PENDING_WIDTH: &str = "pending-width";

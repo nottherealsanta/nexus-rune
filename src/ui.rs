@@ -27,7 +27,8 @@ use crate::model::{Approval, Conn, Question, Session};
 use crate::rows::{self, Item, Row, Thought, ToolItem, ToolState};
 use crate::theme::{Tokens, agent_color, composer_kit, kit, prose, tokens};
 
-const TOP_H: f32 = 48.0;
+/// The one bar at the top: the sidebar's controls, the tabs and the window's actions.
+const TOP_H: f32 = 46.0;
 /// The window-button strip above the tabs in zen (macOS only).
 const ZEN_DRAG_H: f32 = 32.0;
 /// A short pause after the last scroll step before re-running the view for rail marks and the bar.
@@ -140,7 +141,8 @@ fn sidebar_handle(s: &State, t: &Tokens, window_w: f32, left: bool) -> El {
     } else {
         el().key(line_key).w(1.0).pin(Some(0.0), Some(0.0), None, Some(0.0))
     };
-    let line = line.fill(t.border_strong).group_fill(t.accent).group_press().press_fill(t.accent).a11y_hidden();
+    // The step between the surfaces is the edge; the line only answers the pointer and keyboard.
+    let line = line.fill(rune::Color::TRANSPARENT).group_fill(t.accent).group_press().press_fill(t.accent).a11y_hidden();
     let hit_pin = if left {
         (None, Some(0.0), Some(0.0), Some(0.0))
     } else {
@@ -163,6 +165,8 @@ pub const COLUMN: f32 = 946.0;
 
 pub const BASE: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
 pub const BASE_MED: TextStyle = TextStyle::new(14.0, 500.0).lh(20.0);
+pub const BASE_BOLD: TextStyle = TextStyle::new(14.0, 700.0).lh(20.0);
+pub const META_MED: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).features("'tnum' 1");
 pub const META: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0).features("'tnum' 1");
 const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
 /// The composer input's text, as [`crate::theme::composer_kit`] sets it (16 on 24). Dictation
@@ -170,7 +174,6 @@ const PROSE: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
 pub const COMPOSER_TEXT: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
 pub const MONO: TextStyle = TextStyle::new(12.0, 400.0).lh(18.0).mono();
 pub(crate) const ARG: TextStyle = TextStyle::new(12.0, 400.0).lh(20.0).mono();
-const RAIL_COUNT: TextStyle = TextStyle::new(10.0, 400.0).lh(12.0).mono().features("'tnum' 1");
 
 /// A turn footer's open details popover: its footer key and rendered rows.
 #[derive(Clone, Debug)]
@@ -323,6 +326,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     let web_touch = cfg!(target_arch = "wasm32") && cx.touch_controls();
     let phone = crate::phone::phone_layout(w, h, crate::phone::iphone(), web_touch);
     s.phone_layout.set(phone);
+    crate::theme::use_phone(phone);
     if phone { return with_splash(s, t, w, h, crate::phone_ui::view(s, cx, dark)); }
     if s.onboarding.open { return with_splash(s, t, w, h, crate::onboarding_ui::view(s, cx, dark)); }
     // One focus ring for keyboard focus everywhere: the runtime's own ring is blue, while the kit's fields
@@ -337,7 +341,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
         col().key("zen").w_full().h_full().fill(t.canvas)
             .children(drag)
             .child(col().key("zen-centre").w_full().grow(1.0).min_h(0.0)
-                .child(group_box(s, s.layout.focus_id(), k, t, dark, w, &mut layer)))
+                .child(group_box(s, s.layout.focus_id(), k, t, dark, w, true, &mut layer)))
     } else if s.centre == app::Centre::Settings {
         crate::settings::page_view(s, k, t, (w, h), inset, &mut layer)
     } else if s.centre == app::Centre::Board {
@@ -345,17 +349,19 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
             .child(rail(s, k, t, dark, &mut layer).key("rail"));
         body = body.child(crate::board::page(s, k, t, w - RAIL_W, h - TOP_H, &mut layer));
         col().w_full().h_full().fill(t.canvas)
-            .child(top_bar(s, t, dark, inset, w).key("top"))
+            .child(top_bar(s, k, t, dark, inset, w, false, &mut layer).key("top"))
             .child(body)
     } else {
         let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark, &mut layer).key("rail"));
         if s.left_open { body = body.child(left_sidebar(s, k, t, dark, w).key("left")); }
         let docked = right_docked(s, w);
         let centre_w = w - RAIL_W - if s.left_open { s.left_w } else { 0.0 } - if docked { s.right_w } else { 0.0 };
+        // With one group on screen its tabs are in the top bar; a split keeps a strip over each group.
+        let tabs_on_top = s.layout.groups.len() == 1 || crate::layout::collapsed(&s.layout, centre_w, h - TOP_H);
         body = body.child(centre(s, k, t, dark, centre_w, h - TOP_H, w, &mut layer).key("centre"));
         if docked { body = body.child(right_sidebar(s, t, w).key("right")); }
         col().w_full().h_full().fill(t.canvas)
-            .child(top_bar(s, t, dark, inset, w).key("top"))
+            .child(top_bar(s, k, t, dark, inset, w, tabs_on_top, &mut layer).key("top"))
             .child(body)
     };
     crate::quote_selection::overlay(s, cx, t, &mut layer);
@@ -419,7 +425,7 @@ fn zen_indicator(s: &State, t: &Tokens, window_w: f32, layer: &mut Vec<El>) {
     let Some((id, count)) = app::zen_waiting(s) else { return };
     let label = if count == 1 { "1 item waiting for you. Leave zen and show it.".into() } else { format!("{count} items waiting for you. Leave zen and show the first.") };
     let words = if count == 1 { "1 waiting".to_owned() } else { format!("{count} waiting") };
-    let pill = row().key("zen-waiting").h(28.0).px(10.0).gap(6.0).center_y().radius(14.0).fill(t.raised)
+    let pill = row().key("zen-waiting").h(28.0).px(10.0).gap(6.0).center_y().radius(m::RADIUS_CONTROL).fill(t.raised)
         .border(1.0, t.border_strong).hover_fill(t.hover).role("button").label(label.clone()).help(label)
         .child(text("◆").font(BASE).color(t.accent))
         .child(text(words).font(BASE).color(t.text))
@@ -495,7 +501,7 @@ fn dialogs_enter_with_scale(layer: &mut Vec<El>, reduced: bool) {
 fn glyph(i: &'static Icon, size: f32, c: rune::Color) -> El { icon(i, size).color(c) }
 fn checkmark(c: rune::Color) -> El { el().size(12.0, 12.0).center().child(text("✓").font(META).color(c)) }
 
-fn copy_confirmed(s: &State, key: &str) -> bool { s.copy_feedback.contains_key(key) }
+pub(crate) fn copy_confirmed(s: &State, key: &str) -> bool { s.copy_feedback.contains_key(key) }
 
 fn record_copy_result(s: &mut State, key: String, success: bool) -> Option<u64> {
     if !success { return None; }
@@ -537,22 +543,28 @@ pub(crate) fn dots_full(size: f32, ink: rune::Color) -> El {
     e
 }
 
-/// A square icon button (NSH's `IconButton`): 32 px, 3 px radius, row-selected fill when selected.
+/// A square icon button: no fill at rest, a quiet one when selected.
 fn icon_button(i: &'static Icon, label: &str, size: f32, selected: bool, t: &Tokens) -> El {
-    let b = el().size(size, size).radius(3.0).center().role("button").label(label.to_owned()).help(label.to_owned())
+    let b = el().size(size, size).radius(m::RADIUS_SMALL).center().role("button").label(label.to_owned()).help(label.to_owned())
         .press_scale(0.97)
         .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
         .child(glyph(i, 16.0, if selected { t.text } else { t.muted }));
-    if selected { b.fill(t.row_selected) } else { b.hover_fill(t.hover) }
+    if selected { b.fill(t.sidebar_selected) } else { b.hover_fill(t.hover) }
 }
 
-/// Waiting approvals/questions outside the selected session's tree: the TUI's "other sessions waiting for
-/// input" banner, one session id each, most recently updated first.
-fn waiting_elsewhere(m: &crate::model::Model) -> Vec<String> {
+/// The amber diamond: the one mark of "needs you".
+pub(crate) fn needs_mark(t: &Tokens, size: f32) -> El { crate::phone_parts::diamond(t, size).a11y_hidden() }
+
+/// Sessions waiting for an answer outside the selected session's tree, one id each, most recently updated first.
+pub(crate) fn waiting_elsewhere(m: &crate::model::Model) -> Vec<String> {
     let selected = m.selected();
+    let core = m.sessions.values().filter(|x| m.has_attention && x.parent_id.is_none() && !x.archived && m.attention(&x.id)).map(|x| x.id.clone());
     let mut ids: Vec<String> = m.approvals.values().map(|a| a.session_id.clone())
         .chain(m.questions.values().map(|q| q.session_id.clone()))
-        .filter(|id| selected.is_none_or(|sel| !m.in_tree(id, sel)))
+        // With Core's attention a root stands for its whole tree, so a subagent's request is not counted twice.
+        .map(|id| if m.has_attention { m.root_of(&id).to_owned() } else { id })
+        .chain(core)
+        .filter(|id| selected.is_none_or(|sel| !m.in_tree(id, sel) && !m.in_tree(sel, id)))
         .collect();
     ids.sort();
     ids.dedup();
@@ -563,10 +575,14 @@ fn waiting_elsewhere(m: &crate::model::Model) -> Vec<String> {
     ids
 }
 
-fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
+#[allow(clippy::too_many_arguments)]
+fn top_bar(s: &State, k: &Kit, t: &Tokens, dark: bool, inset: f32, window_w: f32, tabs_on_top: bool, layer: &mut Vec<El>) -> El {
     let toggle = icon_button(&ic::PANEL_LEFT, "Toggle left sidebar", 32.0, false, t)
         .on_press(|s: &mut State| s.left_open = !s.left_open);
-    let mut left = row().center_y().gap(2.0).child(el().w(RAIL_W).center().child(toggle));
+    // The sidebar button follows the window's own buttons; without them it sits over the rail.
+    let lead = if inset > 0.0 { inset + 2.0 } else { 0.0 };
+    let toggle_w = if inset > 0.0 { 32.0 } else { RAIL_W };
+    let mut left = row().center_y().gap(2.0).child(el().w(toggle_w).center().child(toggle));
     if s.left_open {
         // Search has no icon here: `editor.find_in_files` (⌘⇧F) and the palette open it.
         let tab = |which: LeftTab, cmd: &str, i: &'static Icon, label: &str| {
@@ -574,41 +590,32 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
                 Some(k) => format!("{label}  {}", crate::commands::key_label(k)),
                 None => label.to_owned(),
             };
-            icon_button(i, label, 32.0, s.left_tab == which, t).key(label.to_owned()).help(tip)
+            icon_button(i, label, 32.0, s.left_tab == which && s.centre != app::Centre::Board, t).key(label.to_owned()).help(tip)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if s.centre == app::Centre::Board { crate::board_panel::close(s); s.centre = app::Centre::Session; }
                     app::show_left(s, which);
                     tx.instant();
                 })
         };
-        // Lines the right group up with the sidebar's edge, and gives that space back on a narrow window.
-        // The rail toggle and the three tabs: the narrowest this group may get.
-        left = left.w(s.left_w + RAIL_W - if inset > 0.0 { inset + 8.0 } else { 0.0 }).min_w(RAIL_W + 106.0).shrink().child(
-            row().gap(2.0).padding(2.0).radius(3.0).fill(t.raised)
+        // The views end at the sidebar's edge. The button and the three views are the narrowest this group may get.
+        left = left.w(s.left_w + RAIL_W - lead).min_w(toggle_w + 110.0).shrink().child(el().grow(1.0)).child(
+            row().key("left-views").gap(2.0).pr(m::SPACE_2)
                 .child(tab(LeftTab::Sessions, "sidebar.sessions", &ic::SESSIONS, "Sessions"))
                 .child(tab(LeftTab::Files, "sidebar.files", &ic::FILES, "Files"))
                 .child(tab(LeftTab::Git, "sidebar.git", &ic::BRANCH, "Git")),
         );
     }
-    let waiting = s.model.selected().is_some_and(|id| s.model.attention(id));
-    // On a narrow window the waiting notices are clipped; the Manager control and toggle keep their size.
-    let mut right = row().center_y().gap(4.0).px(8.0).min_w(0.0).shrink();
-    if waiting {
-        right = right.child(row().key("waiting").gap(4.0).center_y().pr(4.0).min_w(0.0).shrink()
-            .child(text("◆").font(BASE).color(t.accent))
-            .child(text("waiting for you").font(BASE).color(t.accent).truncate()));
-    }
-    // Core's attention has the same waits and more, shown in the session list and Needs me; no header notice.
-    let elsewhere = if s.model.has_attention { Vec::new() } else { waiting_elsewhere(&s.model) };
+    let mut right = row().center_y().gap(4.0).px(8.0);
+    // Only the sessions not on screen: the one that is shows its own request.
+    let elsewhere = waiting_elsewhere(&s.model);
     if let Some(first) = elsewhere.first().cloned() {
         let n = elsewhere.len();
+        let words = format!("{n} need{} you", if n == 1 { "s" } else { "" });
         let label = format!("{n} other session{} waiting for input", if n == 1 { "" } else { "s" });
-        let count = if n == 1 { "1 other".to_owned() } else { format!("{n} others") };
-        right = right.child(row().key("waiting-elsewhere").h(28.0).px(8.0).gap(4.0).center_y().radius(3.0).hover_fill(t.hover).min_w(0.0).shrink()
+        right = right.child(row().key("waiting-elsewhere").h(28.0).px(10.0).gap(8.0).center_y().radius(m::RADIUS_SMALL).fill(t.sidebar_selected).hover_fill(t.row_selected)
             .role("button").label(label.clone()).help(format!("{label}. Opens the waiting session."))
-            // Quieter than the selected session's `◆ waiting for you`: the diamond carries the accent,
-            // the words are secondary.
-            .child(text("◆").font(BASE).color(t.accent))
-            .child(text(format!("{count} waiting")).font(BASE).color(t.secondary).truncate())
+            .child(needs_mark(t, 7.0))
+            .child(text(words).font(META_MED).color(t.text))
             .on_press(move |s: &mut State| { s.notifications_open = false; app::open_session(s, first.clone()); }));
     }
     if let Some((word, detail)) = s.connection_status() {
@@ -640,11 +647,9 @@ fn top_bar(s: &State, t: &Tokens, dark: bool, inset: f32, window_w: f32) -> El {
     }
     right = right.child(icon_button(&ic::PANEL_RIGHT, "Toggle right sidebar", 32.0, s.right_open, t).key("right")
         .on_press(|s: &mut State| app::set_details_open(s, !s.right_open)));
-    row().w_full().h(TOP_H).center_y().fill(t.sidebar).window_drag()
-        .pl(if inset > 0.0 { inset + 8.0 } else { 0.0 })
-        .child(left.key("left"))
-        .child(el().grow(1.0).key("gap"))
-        .child(right.key("actions"))
+    let mut bar = row().w_full().h(TOP_H).center_y().fill(t.sidebar).window_drag().pl(lead).child(left.key("left"));
+    if tabs_on_top { bar = bar.child(tab_strip(s, s.layout.focus_id(), true, k, t, layer).key("strip")); }
+    bar.child(el().grow(1.0).key("gap")).child(right.key("actions"))
 }
 
 // ------------------------------------------------------------------------------------- project rail
@@ -664,7 +669,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     let usage_open = s.usage_hover.open;
     let mut rail_body = memo("rail", (m.version, s.project.clone(), s.general, s.left_open, minute, dark, (s.centre, s.board.needs_count), hovered_open.clone(), usage_open, s.project_rail_focused, s.session_list_focused, s.focused_rail_project.clone()), || {
         let marks = m.project_marks();
-        let mut tiles = col().w_full().pb(8.0);
+        let mut tiles = col().w_full().items_center().gap(6.0).pt(6.0).pb(8.0);
         let order: Vec<String> = m.ordered_projects().iter().map(|p| p.id.clone()).collect();
         for (index, p) in m.ordered_projects().into_iter().enumerate() {
             let counts = m.project_counts(&p.id);
@@ -678,24 +683,22 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                 None if m.project_active(&p.id, s.now) => t.text.alpha(0.7),
                 None => t.muted.alpha(0.6),
             };
-            let tones = [t.violet, t.info, t.success, t.text];
-            let corner = |i: usize| {
-                let n = counts[i];
-                text(if n == 0 { " ".to_owned() } else if n > 9 { "*".to_owned() } else { n.to_string() }).font(RAIL_COUNT).color(tones[i])
-            };
             let names = ["attention", "unread", "running", "idle"];
             let detail = names.iter().enumerate().map(|(i, w)| format!("{} {w}", counts[i])).collect::<Vec<_>>().join(", ");
             let pid = p.id.clone();
             let hover_pid = p.id.clone();
             let focus_pid = p.id.clone();
             let menu_pid = p.id.clone();
-            let mut tile = col().key(p.id.clone()).w_full().items_center().py(8.0).role("button").focusable(true)
+            // One mark: an answer is wanted, else a result is unread. The counts are on the hover card.
+            let mark = if counts[0] > 0 { Some(needs_mark(t, 7.0).key(format!("rail-needs-{}", p.id))) }
+                else if counts[1] > 0 { Some(el().key(format!("rail-unread-{}", p.id)).size(7.0, 7.0).radius(3.5).fill(t.agents[1]).a11y_hidden()) }
+                else { None };
+            let mut tile = col().key(p.id.clone()).size(32.0, 32.0).radius(crate::metrics::RADIUS_SMALL).center().role("button").focusable(true)
                 .label(format!("{} · {detail}", p.name)).focus_selected(current)
                 .press_scale(0.97)
                 .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-                .child(row().w_full().px(4.0).justify_between().child(corner(0)).child(corner(1)))
                 .child(text(label).font(BASE_MED).color(label_color))
-                .child(row().w_full().px(4.0).justify_between().child(corner(2)).child(corner(3)))
+                .children(mark.map(|mark| mark.pin(None, Some(1.0), Some(1.0), None)))
                 .on_hover_change(move |s: &mut State, inside, tx: &mut Tx| {
                     if inside { s.rail_hover.enter(hover_pid.clone(), tx); }
                     else { s.rail_hover.leave(&hover_pid); }
@@ -718,14 +721,13 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                         }
                     }
                 });
-            if counts.iter().all(|n| *n == 0) { tile = tile.child(el().w(12.0).h(1.0).fill(t.border.alpha(0.5))); }
             tile = if current { tile.fill(t.sidebar_selected) } else if keyed { tile.fill(t.active) } else { tile.hover_fill(t.hover) };
             let mut tile_layer = Vec::new();
             tile = crate::rail_hover::wrap_tile(s, &p.id, &p.name, &p.path, counts, tile, k, t, &mut tile_layer);
             tiles = tiles.child(tile);
         }
         let foot = |i: &'static Icon, label: &str, cmd: &'static str, on: bool, with_help: bool| {
-            let mut b = el().key(label.to_owned()).w_full().h(36.0).center().fill(if on { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+            let mut b = el().key(label.to_owned()).size(32.0, 32.0).radius(crate::metrics::RADIUS_SMALL).center().fill(if on { t.sidebar_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
                 .role("button").label(label.to_owned())
                 .press_scale(0.97)
                 .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
@@ -745,7 +747,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
             });
         let mut usage_layer = Vec::new();
         usage_btn = crate::rail_hover::wrap_usage(s, usage_btn, k, t, &mut usage_layer);
-        let rail_col = col().w(RAIL_W).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border)
+        let rail_col = col().w(RAIL_W).h_full().fill(t.sidebar)
             .child(col().key("tiles").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).focusable(true).no_focus_ring()
                 .on_focus_within_change(|s: &mut State, on, _| s.project_rail_focused = on)
                 .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -785,10 +787,10 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                     }
                     crate::commands::dispatch_context_key(s, "sidebar.projects", ev, tx)
                 }).child(tiles))
-            .child(col().key("foot").w_full().pb(8.0)
+            .child(col().key("foot").w_full().items_center().gap(4.0).pb(8.0)
                 .children((s.rail_automations > 0).then(|| foot(&ic::REFRESH, "Automations", "automations.open", false, true)))
                 .children((!s.rail_scheduled.is_empty()).then(|| foot(&ic::CLOCK, "Scheduled messages", "scheduled.open", false, true)))
-                .child(crate::board::rail_button(s, t, s.centre == app::Centre::Board))
+                .child(foot(&ic::BOARD, "Board", "board.open", s.centre == app::Centre::Board, false).label(crate::board::rail_label(s)).help(crate::board::rail_label(s)))
                 .child(foot(&ic::MIC, "Recorder", "recorder.open", false, true))
                 .child(usage_btn)
                 .child(foot(&ic::PLUS, "Add project", "project.add", false, true))
@@ -822,7 +824,7 @@ fn left_sidebar(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32) -> El
         LeftTab::Git => crate::scm::pane(s, k, t),
         LeftTab::Search => crate::find_files::pane(s, k, t),
     };
-    let mut side = col().w(s.left_w).h_full().fill(t.sidebar).border_sides([0.0, 1.0, 0.0, 0.0], t.border)
+    let mut side = col().w(s.left_w).h_full().fill(t.sidebar)
         .child(pane.key(format!("{:?}", s.left_tab as u8)))
         .child(sidebar_handle(s, t, window_w, true));
     if s.project_rail_focused || s.session_list_focused { side = focus_edge(side, t); }
@@ -842,26 +844,25 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     let sel = m.selected().map(str::to_owned);
     let body = memo("sessions", (m.version, s.project.clone(), s.general, sel.clone(), s.show_archived, s.phone.all_projects, minute, s.worktrees.len(), dark, s.session_list_focused, s.focused_session_row.clone()), || {
         let general = s.general;
-        let new_row = row().key("new").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL).hover_fill(t.hover)
-            .role("button").label("New session")
-            .child(glyph(&ic::PLUS, 16.0, t.muted))
-            .child(text("New session").font(BASE).color(t.muted))
+        let add = icon_button(&ic::PLUS, "New session", m::HEIGHT_COMPACT, false, t).key("new")
             .on_press(|s: &mut State, tx: &mut Tx| app::start_new(s, tx));
-        let search = row().key("search").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL)
-            .fill(t.panel).border(1.0, t.border.alpha(0.6)).hover_fill(t.hover).role("button").label("Search sessions")
-            .child(glyph(&ic::SEARCH, 14.0, t.muted))
-            .child(text("Search sessions").font(BASE).color(t.muted).grow(1.0).truncate())
+        let search = row().key("search").grow(1.0).shrink().min_w(0.0).h(m::HEIGHT_COMPACT).px(10.0).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL)
+            .border(1.0, t.border).hover_fill(t.hover).role("button").label("Search sessions")
+            .child(glyph(&ic::SEARCH, 15.0, t.muted))
+            .child(text("Search").font(BASE).color(t.muted).grow(1.0).truncate())
             .child(text("⌘K").font(META).color(t.muted))
             .on_press(|s: &mut State, tx: &mut Tx| crate::panes::open_switcher(s, tx));
-        let head = col().key("head").w_full().px(m::SPACE_3).py(m::SPACE_2).gap(6.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-            .child(if general {
-                row().key("general-head").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y().label("General")
-                    .child(glyph(&ic::DIAMOND, 16.0, t.text))
-                    .child(text("General").font(BASE_MED).color(t.text))
-            } else { new_row })
-            .child(search);
+        let mut find = row().key("find").w_full().gap(m::SPACE_1).center_y().child(search);
+        if !general { find = find.child(add); }
+        let mut head = col().key("head").w_full().pl(m::SPACE_1).pr(m::SPACE_2).pt(6.0).pb(2.0).gap(6.0);
+        if general {
+            head = head.child(row().key("general-head").w_full().h(m::HEIGHT_COMPACT).px(10.0).gap(m::SPACE_2).center_y().label("General")
+                .child(glyph(&ic::DIAMOND, 16.0, t.text))
+                .child(text("General").font(BASE_MED).color(t.text)));
+        }
+        let head = head.child(find);
 
-        let mut list = col().w_full().pb(8.0);
+        let mut list = col().w_full().pl(m::SPACE_1).pr(m::SPACE_2).pb(8.0);
         // The current project's pending scheduled sends sit at the top of the list; they are not
         // sessions (see `scheduled::sidebar_group`).
         if let Some(group) = crate::scheduled::sidebar_group(s, t) { list = list.child(group); }
@@ -881,10 +882,10 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             if roots.is_empty() { Vec::new() } else { vec![(s.project.as_deref().unwrap_or_default(), String::new(), roots)] }
         };
         let empty = scoped.is_empty();
-        let archive_toggle = |key: String| el().key(key).w(28.0).h(24.0).center().radius(5.0).role("button").label("Show archived").help("Show Archived")
+        let archive_toggle = |key: String| el().key(key).w(24.0).h(16.0).center().radius(crate::metrics::RADIUS_SMALL).role("button").label("Show archived").help("Show Archived")
             .fill(if s.show_archived { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
             .on_press(|s: &mut State| { s.show_archived = !s.show_archived; s.model.bump(); })
-            .child(glyph(&ic::ARCHIVE, 16.0, if s.show_archived { t.violet } else { t.muted }));
+            .child(glyph(&ic::ARCHIVE, 14.0, if s.show_archived { t.violet } else { t.muted }));
         let mut toggle_placed = false;
         if empty {
             list = list.child(row().key("archived-only").w_full().pt(10.0).px(14.0).pb(4.0).center_y().justify_end()
@@ -897,26 +898,15 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                     .child(text(name).font(META).color(t.muted).truncate().grow(1.0))
                     .child(text(roots.len().to_string()).font(META).color(t.faint)));
             }
-            let mut was_archived = false;
-            let mut previous_date_group = None;
-            let mut date_group_index = 0usize;
-            for ses in roots {
-                if ses.archived && !was_archived {
-                    list = list.child(el().key(format!("archived-rule-{pid}")).w_full().h(1.0).my(4.0).fill(t.border));
-                    previous_date_group = None;
-                }
-                was_archived = ses.archived;
-                let at = if ses.last_user > 0.0 { ses.last_user } else { ses.created };
-                let group = session_date_group(at, s.now);
-                if previous_date_group != Some(group) {
-                    let mut header = row().key(format!("date-{pid}-{date_group_index}")).w_full().pt(10.0).px(14.0).pb(4.0).center_y()
-                        .child(text(group).font(META).color(t.muted).grow(1.0));
-                    if !toggle_placed { header = header.child(archive_toggle("show-archived".into())); toggle_placed = true; }
-                    list = list.child(header);
-                    previous_date_group = Some(group);
-                    date_group_index += 1;
-                }
-                list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), None, k, t));
+            for (index, group) in session_groups(m, roots, s.now).into_iter().enumerate() {
+                if group.archived_rule { list = list.child(el().key(format!("archived-rule-{pid}")).w_full().h(1.0).my(4.0).fill(t.border)); }
+                let mut header = row().key(format!("date-{pid}-{index}")).w_full().pt(13.0).px(10.0).pb(4.0).center_y()
+                    .child(text(group.title).font(META_MED).color(t.muted).grow(1.0));
+                // The states are counted; the dates are not, and the first of them holds the archive switch.
+                if group.state { header = header.label(format!("{}, {}", group.title, group.rows.len())).child(text(group.rows.len().to_string()).font(META).color(t.muted)); }
+                else if !toggle_placed { header = header.child(archive_toggle("show-archived".into())); toggle_placed = true; }
+                list = list.child(header);
+                for ses in group.rows { list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), None, k, t)); }
             }
         }
         if !toggle_placed {
@@ -942,9 +932,12 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                                 let projects: Vec<String> = if s.general { Vec::new() } else if s.phone.all_projects {
                                     s.model.ordered_projects().iter().map(|p| p.id.clone()).collect()
                                 } else { s.project.iter().cloned().collect() };
-                                let mut ids: Vec<String> = if s.general { s.model.manager_roots(s.show_archived) } else { projects.iter().flat_map(|p| s.model.roots_of(p, s.show_archived)).collect() }.into_iter()
-                                    .filter(|session| s.model.automation_run_listed(session, s.show_automation_runs))
-                                    .map(|session| session.id.clone()).collect();
+                                // The order on screen: each project's groups in turn.
+                                let listed: Vec<Vec<&Session>> = if s.general { vec![s.model.manager_roots(s.show_archived)] } else { projects.iter().map(|p| s.model.roots_of(p, s.show_archived)).collect() };
+                                let mut ids: Vec<String> = listed.into_iter()
+                                    .map(|roots| roots.into_iter().filter(|session| s.general || s.model.automation_run_listed(session, s.show_automation_runs)).collect())
+                                    .flat_map(|roots| session_groups(&s.model, roots, s.now))
+                                    .flat_map(|group| group.rows).map(|session| session.id.clone()).collect();
                                 // The Subagents section follows the session rows with each child.
                                 if let Some(viewed) = s.model.selected() {
                                     let root = s.model.root_of(viewed).to_owned();
@@ -1028,6 +1021,36 @@ fn subagents_section(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
             .child(text("Subagents").font(META).color(t.muted).grow(1.0))
             .child(text(format!("{active} active")).font(META).color(if active > 0 { t.text } else { t.faint })))
         .child(col().w_full().max_h(224.0).scroll(ScrollSpec::default()).child(list).scroll_bar_styled(crate::theme::scroll_style(t))))
+}
+
+/// One headed run of the session list.
+struct SessionGroup<'a> {
+    title: &'static str,
+    /// Needs you or Working, which show a count; the others are dates.
+    state: bool,
+    /// The first archived group, which a rule sets apart.
+    archived_rule: bool,
+    rows: Vec<&'a Session>,
+}
+
+/// The list's groups in order: what needs you, what is working, then the rest by date, archived last.
+/// Each keeps the order it was given.
+fn session_groups<'a>(m: &crate::model::Model, roots: Vec<&'a Session>, now: f64) -> Vec<SessionGroup<'a>> {
+    let mut groups: Vec<SessionGroup<'a>> = [("Needs you", true), ("Working", true)].map(|(title, state)| SessionGroup { title, state, archived_rule: false, rows: Vec::new() }).into();
+    let mut archived = false;
+    for ses in roots {
+        if !ses.archived && m.attention(&ses.id) { groups[0].rows.push(ses); continue; }
+        if !ses.archived && m.busy(&ses.id) { groups[1].rows.push(ses); continue; }
+        let title = session_date_group(if ses.last_user > 0.0 { ses.last_user } else { ses.created }, now);
+        let first_archived = ses.archived && !archived;
+        archived |= ses.archived;
+        match groups.last_mut().filter(|g| !g.state && g.title == title && !first_archived) {
+            Some(group) => group.rows.push(ses),
+            None => groups.push(SessionGroup { title, state: false, archived_rule: first_archived, rows: vec![ses] }),
+        }
+    }
+    groups.retain(|g| !g.rows.is_empty());
+    groups
 }
 
 fn session_date_group(at: f64, now: f64) -> &'static str {
@@ -1136,15 +1159,22 @@ fn running_shells_mark(id: &str, t: &Tokens) -> El {
         .dot_cycle(DotCycle { view: SHELL_MARK_SIDE, color: t.accent, fps: SHELL_PULSE_FPS, dots: shell_dots(), essential: false })
 }
 
-fn status_slot(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
-    let m = &s.model;
-    // The TUI's row mark precedence (waiting, running, error, unread), in the same interface tokens.
-    let mark = if m.attention(id) { text("◆").font(BASE).color(t.accent) }
-    else if m.busy(id) { Spinner::new().size(12.0).color(t.text).build(k) }
-    else if m.is_failed(id) { text("●").font(BASE).color(t.error) }
-    else if m.is_unread(id) { text("●").font(BASE).color(t.info) }
-    else { glyph(&ic::SESSIONS, 14.0, t.muted) };
-    mark.key(format!("row-status-{id}"))
+/// A row's one mark, in the TUI's order: waiting, running, failed, unread. An idle session has none.
+fn status_slot(s: &State, ses: &Session, k: &Kit, t: &Tokens) -> Option<El> {
+    let (m, id) = (&s.model, ses.id.as_str());
+    let mark = if m.attention(id) { needs_mark(t, 8.0) }
+    else if m.busy(id) { Spinner::new().size(12.0).color(agent_color(t, &ses.agent)).build(k) }
+    else if m.is_failed(id) { el().size(7.0, 7.0).radius(3.5).fill(t.error) }
+    else if m.is_unread(id) { el().size(7.0, 7.0).radius(3.5).fill(t.agents[1]) }
+    else { return None };
+    Some(mark.key(format!("row-status-{id}")))
+}
+
+/// A session's subagents as working of all, with the icon before the figures; `None` without any.
+pub(crate) fn subagent_count(m: &crate::model::Model, id: &str, offline: bool) -> Option<(usize, usize)> {
+    if m.children_of(id).is_empty() { return None; }
+    let rows = m.subagent_rows(id, offline);
+    Some((rows.iter().filter(|r| r.active()).count(), rows.len()))
 }
 
 fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, k: &Kit, t: &Tokens) -> El {
@@ -1153,9 +1183,14 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
     let detail_color = if focused { t.accent } else { t.muted };
     let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
     let show_shells = show_running_shells(ses.running_shells, m.busy(&ses.id));
-    let mut line2 = row().w_full().h(20.0).pl(24.0).gap(4.0).center_y();
-    if let Some((label, linked)) = s.row_checkout(&ses.project_id, &ses.directory) {
-        if linked { line2 = line2.child(glyph(&ic::WORKTREE, 12.0, detail_color).key(format!("row-worktree-{}", ses.id))); }
+    let mark = status_slot(s, ses, k, t);
+    // The second line says where the work is, when that is not the main checkout, and how many subagents it
+    // has. Without either the row is one line.
+    let mut line2 = row().w_full().h(18.0).pl(23.0).gap(5.0).center_y();
+    let mut full = snippet.is_some();
+    if let Some((label, linked)) = s.row_place(&ses.project_id, &ses.directory) {
+        full = true;
+        if linked { line2 = line2.child(glyph(&ic::WORKTREE, 13.0, detail_color).key(format!("row-worktree-{}", ses.id))); }
         line2 = line2.child(text(if linked { label } else { format!("⌥ {label}") }).font(META).color(detail_color).truncate().shrink().min_w(0.0));
     }
     if let Some(snippet) = snippet {
@@ -1163,14 +1198,17 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             .font(META).color(detail_color).truncate().grow(1.0).shrink().min_w(0.0).key("search-snippet"));
     }
     if snippet.is_none() { line2 = line2.child(el().grow(1.0)); }
-    line2 = line2.child(text(fmt::rel_time(ses.updated, s.now)).font(META).color(detail_color));
-    let kids = m.children_of(&ses.id).len();
-    if kids > 0 {
-        line2 = line2.child(text(format!(" · {kids}")).font(META).color(detail_color)).child(glyph(&ic::SESSION, 12.0, detail_color));
+    let agents = subagent_count(m, &ses.id, !s.is_live());
+    if let Some((working, total)) = agents {
+        full = true;
+        let ink = if focused { t.accent } else if working > 0 { t.text } else { t.muted };
+        line2 = line2.child(glyph(&ic::BRANCH, 12.0, ink))
+            .child(text(format!("{working}/{total}")).font(MONO).color(ink).key(format!("row-subagents-{}", ses.id)));
     }
-    if show_shells {
-        line2 = line2.child(running_shells_mark(&ses.id, t));
-    }
+    // An idle session's running shells take the empty mark, else the space under it.
+    let shells = show_shells.then(|| running_shells_mark(&ses.id, t));
+    let (mark, shells) = match (mark, shells) { (None, Some(shells)) => (Some(el().size(16.0, 20.0).child(shells)), None), other => other };
+    if let Some(shells) = shells { full = true; line2 = line2.child(shells); }
     let id = ses.id.clone();
     let state = if m.attention(&ses.id) { "needs your input" } else if m.is_failed(&ses.id) { "failed" }
         else if m.busy(&ses.id) { "running" } else if ses.archived { "archived" }
@@ -1194,16 +1232,20 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             let at = tx.press_point().map_or((0.0, 0.0), |p| (p.window_x, p.window_y));
             crate::row_menu::open_session(s, actions_id.clone(), at);
         });
-    let label = if show_shells { format!("{title}, {state}, {}", running_shells_label(ses.running_shells)) } else { format!("{title}, {state}") };
-    let mut r = col().key(ses.id.clone()).w_full().min_h(m::HEIGHT_TOUCH).px(m::SPACE_3).py(m::SPACE_1).radius(m::RADIUS_CONTROL).role("button").focusable(true).no_focus_ring().label(label).focus_selected(selected).hover_group()
+    let mut label = format!("{title}, {state}");
+    if show_shells { label.push_str(&format!(", {}", running_shells_label(ses.running_shells))); }
+    if let Some((working, total)) = agents { label.push_str(&format!(", {working} of {total} subagents working")); }
+    let unread = m.is_unread(&ses.id) && !m.busy(&ses.id);
+    let mut r = col().key(ses.id.clone()).w_full().px(10.0).py(6.0).radius(crate::metrics::RADIUS_SMALL).role("button").focusable(true).no_focus_ring().label(label).focus_selected(selected).hover_group()
         .child(row().w_full().h(20.0).gap(8.0).center_y()
-            .child(el().w(16.0).center().child(status_slot(s, &ses.id, k, t)))
-            .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if focused { t.accent } else if selected { t.highlight } else { t.text })
+            .child(el().w(15.0).h(20.0).center().children(mark))
+            .child(text(title).font(if unread { BASE_BOLD } else if selected { BASE_MED } else { BASE }).color(if focused { t.accent } else if selected { t.highlight } else { t.text })
                 .truncate().grow(1.0).shrink().min_w(0.0))
+            .child(text(fmt::rel_time(ses.updated, s.now)).font(META).color(detail_color).key("time"))
             .child(row().pin(None, Some(0.0), Some(0.0), Some(0.0)).h(20.0).gap(2.0).pl(6.0).center_y()
                 .fill(if selected { t.sidebar_selected } else { t.hover }).group_opacity(0.0, 1.0)
                 .child(archive).child(actions)))
-        .child(line2)
+        .children(full.then_some(line2))
         .press_fill(if selected { t.sidebar_selected } else { t.active })
         .on_focus_change(move |s: &mut State, on, _| {
             if on { s.focused_session_row = Some(focus_id.clone()); }
@@ -1216,7 +1258,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             tx.instant();
         })
         .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
-    if selected { r = r.fill(t.sidebar_selected).radius(0.0); } else { r = r.hover_fill(t.hover); }
+    if selected { r = r.fill(t.sidebar_selected); } else { r = r.hover_fill(t.hover); }
     r
 }
 
@@ -1295,7 +1337,7 @@ fn centre(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, h: f32, window_w: 
     s.hidden_groups.set(if collapsed { s.layout.groups.len().saturating_sub(1) } else { 0 });
     if collapsed {
         return col().grow(1.0).min_w(0.0).min_h(0.0).w_full()
-            .child(group_box(s, s.layout.focus_id(), k, t, dark, window_w, layer));
+            .child(group_box(s, s.layout.focus_id(), k, t, dark, window_w, false, layer));
     }
     col().grow(1.0).min_w(0.0).min_h(0.0).w_full()
         .child(split_node(s, s.layout.root(), k, t, dark, window_w, layer))
@@ -1304,7 +1346,7 @@ fn centre(s: &State, k: &Kit, t: &Tokens, dark: bool, w: f32, h: f32, window_w: 
 /// One tree node: a group box, or a split rendered as nestable two-pane dividers.
 fn split_node(s: &State, node: &crate::layout::Node, k: &Kit, t: &Tokens, dark: bool, window_w: f32, layer: &mut Vec<El>) -> El {
     match node {
-        crate::layout::Node::Group(id) => group_box(s, *id, k, t, dark, window_w, layer),
+        crate::layout::Node::Group(id) => group_box(s, *id, k, t, dark, window_w, s.layout.groups.len() > 1, layer),
         crate::layout::Node::Split { id, row, children, ratios } => build_split(s, *id, *row, children, ratios, 0, children.len(), k, t, dark, window_w, layer),
     }
 }
@@ -1333,10 +1375,10 @@ fn build_split(s: &State, id: u32, row: bool, children: &[crate::layout::Node], 
         .build(k)
 }
 
-fn group_box(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f32, layer: &mut Vec<El>) -> El {
+fn group_box(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f32, strip: bool, layer: &mut Vec<El>) -> El {
     let focused = s.layout.is_focused(gid);
-    let mut c = col().key(format!("group-{gid}")).grow(1.0).w_full().h_full().min_w(0.0).min_h(0.0).fill(t.canvas)
-        .child(tab_strip(s, gid, k, t, layer).key("strip"));
+    let mut c = col().key(format!("group-{gid}")).grow(1.0).w_full().h_full().min_w(0.0).min_h(0.0).fill(t.canvas);
+    if strip { c = c.child(tab_strip(s, gid, false, k, t, layer).key("strip")); }
     let mut body = group_body(s, gid, k, t, dark, window_w, layer).key("body")
         .on_payload_hover(move |s: &mut State, h: &rune::PayloadHover, tx: &mut Tx| {
             let hint = match (h.phase(), h.point()) {
@@ -1523,7 +1565,7 @@ fn peer_dock(s: &State, gid: u32, id: &str, t: &Tokens) -> El {
     }
     labels = labels.child(dot())
         .child(text(effort).font(BASE).color(t.secondary).truncate().shrink().min_w(0.0));
-    let send = el().key("peer-send").size(30.0, 30.0).radius(15.0).center().fill(t.raised)
+    let send = el().key("peer-send").size(30.0, 30.0).radius(m::RADIUS_CONTROL).center().fill(t.raised)
         .child(glyph(&ic::ARROW_UP, 15.0, t.muted));
 
     let content_inset = 14.0;
@@ -1593,43 +1635,47 @@ fn terminal_status(s: &State, id: &str, looked_at: bool, t: &Tokens) -> El {
 }
 
 pub(crate) fn tab_key(tab: &Tab) -> String {
-    match tab { Tab::Session(id) => id.clone(), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::DiffDoc(id) => format!("e:{id}"), Tab::Terminal(id) => format!("t:{id}"), Tab::Browser(id) => format!("b:{id}"), Tab::History(h) => format!("h:{}:{}:{}", h.project, h.root, h.path.as_deref().unwrap_or("")), Tab::NewSession => "new-session-draft".to_owned() }
+    match tab { Tab::Session(id) => format!("s:{id}"), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::DiffDoc(id) => format!("e:{id}"), Tab::Terminal(id) => format!("t:{id}"), Tab::Browser(id) => format!("b:{id}"), Tab::History(h) => format!("h:{}:{}:{}", h.project, h.root, h.path.as_deref().unwrap_or("")), Tab::NewSession => "new-session-draft".to_owned() }
 }
 
-fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
+/// A group's tabs: in the top bar (`top`) when it is the only group on screen, else over the group.
+fn tab_strip(s: &State, gid: u32, top: bool, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
+    // The strip's height, and the tab's: over a group the active tab covers the rule under the others.
+    let (strip_h, tab_h) = if top { (TOP_H, TOP_H) } else { (STRIP_H + 1.0, STRIP_H) };
     let m = &s.model;
     let Some(g) = s.layout.group(gid) else { return row(); };
     let focused = s.layout.is_focused(gid);
     let scope = format!("tab-strip-{gid}");
-    let mut list = row().gap(0.0).items_start().h(STRIP_H + 1.0).w_fit().justify_start();
+    let mut list = row().gap(0.0).items_start().h(strip_h).w_fit().justify_start();
     let marker = |gid: u32, at: usize, t: &Tokens| {
-        if s.strip_hint == Some((gid, at)) { el().key("drop-marker").mt(4.0).w(2.0).h(24.0).radius(1.0).fill(t.accent) } else { el().w(0.0).h(0.0) }
+        if s.strip_hint == Some((gid, at)) { el().key("drop-marker").mt((strip_h - 24.0) / 2.0).w(2.0).h(24.0).radius(1.0).fill(t.accent) } else { el().w(0.0).h(0.0) }
     };
     if g.tabs.is_empty() || (focused && m.selected().is_none() && g.active.is_none()) {
-        list = list.child(row().key("new-tab").w(220.0).h(STRIP_H).px(10.0).center_y().fill(t.canvas)
+        list = list.child(row().key("new-tab").w(if top { 160.0 } else { 220.0 }).h(tab_h).px(16.0).center_y().fill(t.canvas)
             .child(text("New session").font(BASE_MED).color(t.text)));
     }
     for (ti, tab) in g.tabs.iter().enumerate() {
         list = list.child(marker(gid, ti, t));
-        if ti > 0 {
+        if ti > 0 && !top {
             list = list.child(el().mt(7.0).w(1.0).h(18.0).fill(t.border));
         }
         let active = g.active == Some(ti);
         let (title, status) = match tab {
             Tab::Session(id) => {
                 let title = m.sessions.get(id).map(|x| if x.title.is_empty() { "Untitled".to_owned() } else { x.title.clone() }).unwrap_or_else(|| "Session".into());
-                let st = if m.attention(id) { text("◆").font(BASE).color(t.accent) }
-                    else if m.busy(id) { Spinner::new().size(11.0).color(t.text).build(k) }
-                    else { text("·").font(BASE).color(t.muted) };
+                let agent = m.sessions.get(id).map(|x| x.agent.as_str()).unwrap_or_default();
+                let st = if m.attention(id) { Some(needs_mark(t, 7.0)) }
+                    else if m.busy(id) { Some(Spinner::new().size(11.0).color(agent_color(t, agent)).build(k)) }
+                    else { None };
                 (title, st)
             }
-            Tab::File(f) => (f.path.rsplit('/').next().unwrap_or(&f.path).to_owned(), glyph(&ic::FILES, 12.0, t.muted)),
-            Tab::Diff(p, _) => (format!("{} (diff)", p.rsplit('/').next().unwrap_or(p)), glyph(&ic::BRANCH, 12.0, t.muted)),
-            Tab::DiffDoc(id) => (if crate::compare::is_compare(s, id) { crate::compare::title_for(s, id).unwrap_or_else(|| "Compare".into()) } else { s.diff.docs.get(id).map_or_else(|| "Diff".to_owned(), |d| d.title.rsplit('/').next().unwrap_or(&d.title).to_owned()) }, glyph(&ic::BRANCH, 12.0, t.muted)),
-            Tab::Terminal(id) => (m_term_title(s, id), terminal_status(s, id, focused && active, t)),
-            Tab::Browser(id) => (crate::browser_pane::title(s, id), glyph(&ic::WEB, 12.0, t.muted)),
-            Tab::History(h) => (crate::git_history::title(h), glyph(&ic::BRANCH, 12.0, t.muted)),
-            Tab::NewSession => ("New session".to_owned(), glyph(&ic::PLUS, 12.0, t.muted)),
+            Tab::File(f) => (f.path.rsplit('/').next().unwrap_or(&f.path).to_owned(), Some(glyph(&ic::FILES, 12.0, t.muted))),
+            Tab::Diff(p, _) => (format!("{} (diff)", p.rsplit('/').next().unwrap_or(p)), Some(glyph(&ic::BRANCH, 12.0, t.muted))),
+            Tab::DiffDoc(id) => (if crate::compare::is_compare(s, id) { crate::compare::title_for(s, id).unwrap_or_else(|| "Compare".into()) } else { s.diff.docs.get(id).map_or_else(|| "Diff".to_owned(), |d| d.title.rsplit('/').next().unwrap_or(&d.title).to_owned()) }, Some(glyph(&ic::BRANCH, 12.0, t.muted))),
+            Tab::Terminal(id) => (m_term_title(s, id), Some(terminal_status(s, id, focused && active, t))),
+            Tab::Browser(id) => (crate::browser_pane::title(s, id), Some(glyph(&ic::WEB, 12.0, t.muted))),
+            Tab::History(h) => (crate::git_history::title(h), Some(glyph(&ic::BRANCH, 12.0, t.muted))),
+            Tab::NewSession => ("New session".to_owned(), Some(glyph(&ic::PLUS, 12.0, t.muted))),
         };
         let key = tab_key(tab);
         let tab_key = format!("{gid}:{key}");
@@ -1649,7 +1695,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         let split_focus = active && focused && s.layout.groups.len() > 1;
         let reveal_key = key.clone();
         let reveal_scope = scope.clone();
-        let tab_el = row().key(key).w_fit().min_w(160.0).max_w(280.0).h(if active { STRIP_H + 1.0 } else { STRIP_H }).center_y().focusable(true)
+        let tab_el = row().key(key).w_fit().min_w(if top { 120.0 } else { 160.0 }).max_w(if top { 260.0 } else { 280.0 }).h(if active { strip_h } else { tab_h }).center_y().focusable(true)
             // Inside the tab: the strip clips anything drawn around it.
             .focus_ring(2.0, -2.0, t.accent)
             .instant_changes()
@@ -1661,11 +1707,10 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
                 }
             })
             .fill(if active { t.canvas } else { rune::Color::TRANSPARENT }).hover_fill(if active { t.canvas } else { t.hover })
-            .border_sides(if split_focus { [2.0, 0.0, 2.0, 0.0] } else if active { [2.0, 0.0, 0.0, 0.0] } else { [0.0; 4] },
-                if split_focus { t.accent } else { t.text })
+            .border_sides(if split_focus { [2.0, 0.0, 2.0, 0.0] } else { [0.0; 4] }, t.accent)
             .child({
-                let mut inner = row().shrink().min_w(0.0).h_full().pl(12.0).pr(28.0).gap(8.0).center_y().role("tab").label(title.clone()).focus_selected(active)
-                    .child(el().w(14.0).center().child(status));
+                let mut inner = row().shrink().min_w(0.0).h_full().pl(16.0).pr(28.0).gap(8.0).center_y().role("tab").label(title.clone()).focus_selected(active)
+                    .children(status.map(|status| el().w(14.0).center().child(status)));
                 if dirty {
                     inner = inner.child(if close_shown { el().w(0.0).h(0.0) } else {
                         el().key(format!("tab-dirty:{gid}:{ti}")).w(7.0).h(7.0).radius(3.5).fill(t.text)
@@ -1712,10 +1757,11 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         list = list.child(tab_el);
     }
     list = list.child(marker(gid, g.tabs.len(), t));
-    let viewport = row().key(scope.clone()).grow(1.0).shrink().min_w(0.0).h(STRIP_H + 1.0).scroll_x()
-        .scroll_edge_fade(16.0).child(list);
-    let mut tabs = row().gap(0.0).center_y().grow(1.0).shrink().min_w(0.0).child(viewport);
-    tabs = tabs.child(el().key("add").size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("New session")
+    // In the top bar the tabs take only their own width: the rest of the bar moves the window.
+    let fill = |e: El| if top { e.shrink().min_w(0.0) } else { e.grow(1.0).shrink().min_w(0.0) };
+    let viewport = fill(row().key(scope.clone())).h(strip_h).scroll_x().scroll_edge_fade(16.0).child(list);
+    let mut tabs = fill(row().gap(0.0).center_y()).child(viewport);
+    tabs = tabs.child(el().key("add").size(32.0, 32.0).radius(crate::metrics::RADIUS_SMALL).center().hover_fill(t.hover).role("button").label("New session")
         .focusable(true).press_on_return().preserve_focus_on_press(true)
         .focus_ring(2.0, -2.0, t.accent)
         .child(glyph(&ic::PLUS, 14.0, t.muted))
@@ -1732,7 +1778,7 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
     }
     let (end_gid, end_at) = (gid, g.tabs.len());
     let open = s.group_menu == Some(gid);
-    let more = el().size(32.0, 32.0).radius(3.0).center().hover_fill(t.hover).role("button").label("Group menu")
+    let more = el().size(32.0, 32.0).radius(crate::metrics::RADIUS_SMALL).center().hover_fill(t.hover).role("button").label("Group menu")
         .focusable(true).press_on_return().preserve_focus_on_press(true)
         .focus_ring(2.0, -2.0, t.accent)
         .fill(if open { t.row_selected } else { rune::Color::TRANSPARENT })
@@ -1754,8 +1800,10 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         .build(k, layer);
     // The rule is drawn under the tabs, not as the strip's border, so the taller active tab covers it
     // and joins the canvas.
-    row().w_full().h(STRIP_H + 1.0).center_y().fill(t.sidebar)
-        .child(el().key("strip-rule").pin(Some(0.0), None, Some(0.0), Some(0.0)).h(1.0).fill(t.border))
+    let strip = if top { row().shrink().min_w(0.0) } else {
+        row().w_full().child(el().key("strip-rule").pin(Some(0.0), None, Some(0.0), Some(0.0)).h(1.0).fill(t.border))
+    };
+    strip.h(strip_h).center_y().fill(t.sidebar)
         .on_payload_hover(move |s: &mut State, h: &rune::PayloadHover, _: &mut Tx| {
             if h.phase() == rune::PayloadHoverPhase::Leave && s.strip_hint.is_some_and(|(g, _)| g == end_gid) { s.strip_hint = None; }
         })
@@ -1980,7 +2028,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
     let jump_latest = (detached || away_from_tail).then(|| {
         col().key("timeline-jump-overlay").absolute(0.0, 0.0).w_full().h_full()
             .items_end().justify_end().pr(30.0).pb(12.0)
-            .child(row().key("jump-latest").h(30.0).px(12.0).gap(6.0).center_y().radius(15.0)
+            .child(row().key("jump-latest").h(30.0).px(12.0).gap(6.0).center_y().radius(m::RADIUS_CONTROL)
                 .fill(t.raised).border(1.0, t.border).hover_fill(t.hover)
                 .role("button").label("Jump to latest")
                 .child(text("↓").font(META).color(t.accent))
@@ -2702,7 +2750,7 @@ struct FooterItems {
     branch: Option<String>,
     detached: bool,
     worktree: bool,
-    chips: [f32; 2],
+    chips: f32,
     timer: [String; 2],
 }
 
@@ -2718,7 +2766,7 @@ struct FooterFit {
 }
 
 /// Items give way whole or shortened to a readable length, never to a fragment, in this order: the path
-/// down to its last folder, the branch down to 8 characters, the branch, the subagent noun. The last folder, the worktree icon and a running timer always stay.
+/// down to its last folder, the branch down to 8 characters, the branch. The last folder, the worktree icon and a running timer always stay.
 fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
     use crate::resources_ui::Chips;
     let mut fit = FooterFit {
@@ -2731,7 +2779,7 @@ fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
         fit.left_w = mono_width(&fit.head) + mono_width(&fit.name)
             + if items.worktree { 28.0 } else { 0.0 }
             + branch_w;
-        fit.chips_w = match fit.chips { Chips::Full => items.chips[0], Chips::Short => items.chips[1], Chips::Hidden => 0.0 };
+        fit.chips_w = match fit.chips { Chips::Full => items.chips, Chips::Hidden => 0.0 };
         fit.right_w = mono_width(&fit.timer);
         fit.left_w + fit.chips_w + fit.right_w <= room
     };
@@ -2752,8 +2800,6 @@ fn fit_footer(room: f32, items: &FooterItems) -> FooterFit {
         fit.branch = None;
         if fits(&mut fit) { return fit; }
     }
-    fit.chips = Chips::Short;
-    if fits(&mut fit) { return fit; }
     fit.timer = items.timer[1].clone();
     if fits(&mut fit) { return fit; }
     for k in (9..items.name.chars().count()).rev() {
@@ -3010,8 +3056,7 @@ fn read_numbered_line(line: &str) -> Option<(&str, &str)> {
 /// bright copy inside it slides back, so the highlight passes over the glyphs rather than the word.
 /// The status line below the composer while a turn runs.
 fn working_status(since: Option<f64>, speed: Option<f64>, now: f64) -> String {
-    let mut parts = vec!["Working".to_owned()];
-    if let Some(at) = since { parts.push(fmt::duration((now - at).max(0.0))); }
+    let mut parts = vec![since.map_or_else(|| "Working".to_owned(), |at| format!("Working {}", fmt::duration((now - at).max(0.0))))];
     if let Some(tps) = speed { parts.push(format!("{tps:.0} tok/s")); }
     parts.join(" · ")
 }
@@ -3425,7 +3470,7 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         let mut waiting = col().w_full().gap(10.0)
             .on_key_preview(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| crate::ask::key(s, ev, tx) || crate::commands::dispatch_waiting_key(s, ev, tx));
         let mut any = false;
-        for a in m.approvals.values().filter(|a| &a.session_id == id) { waiting = waiting.child(approval_card(a, k, t)); any = true; }
+        for a in m.approvals.values().filter(|a| &a.session_id == id) { waiting = waiting.child(approval_card(s, a, t)); any = true; }
         for q in m.questions.values().filter(|q| m.in_tree(&q.session_id, id)) { waiting = waiting.child(question_card(s, q, id, k, t)); any = true; }
         if any { c = c.child(waiting); }
     }
@@ -3549,8 +3594,44 @@ fn automation_approval(args: &Value) -> AutomationApproval {
     AutomationApproval { summary, rows, prompt }
 }
 
-fn approval_card(a: &Approval, k: &Kit, t: &Tokens) -> El {
-    let title = a.title.clone().unwrap_or_else(|| format!("Allow {}?", a.tool));
+/// What an approval asks, as its card's title.
+pub(crate) fn approval_title(a: &Approval) -> String {
+    a.title.clone().unwrap_or_else(|| if a.args.get("command").is_some() { "Allow this command?".to_owned() } else { format!("Allow {}?", a.tool) })
+}
+
+/// Where an approval's session works: `Runs in ~/code/nexus on main`.
+pub(crate) fn approval_place(s: &State, a: &Approval) -> Option<String> {
+    let ses = s.model.sessions.get(&a.session_id).filter(|x| !x.directory.is_empty())?;
+    let verb = if a.args.get("command").is_some() { "Runs in" } else { "In" };
+    let branch = s.branch_of(&ses.project_id, &ses.directory).map_or(String::new(), |b| format!(" on {b}"));
+    Some(format!("{verb} {}{branch}", fmt::home_path(&ses.directory, &s.home)))
+}
+
+/// How long Core says a session with an open request has waited.
+pub(crate) fn request_waited(s: &State, session: &str) -> Option<String> {
+    let since = s.model.sessions.get(s.model.root_of(session))?.need.as_ref().filter(|n| n.state == crate::model::NeedState::Waiting)?.since;
+    (since > 0.0).then(|| format!("Waiting {}", fmt::rel_time(since, s.now)))
+}
+
+/// How a card's answers share its width: a fixed size beside the place, equal parts of a row, or one under the other.
+#[derive(Clone, Copy, PartialEq)]
+enum Answers { Beside, Row, Stack }
+
+/// A card's answer button. All answers on a card are this one size; only the main one is filled.
+fn answer_button(key: String, label: &'static str, command: &str, main: bool, answers: Answers, t: &Tokens) -> El {
+    let keys = crate::commands::by_id(command).and_then(|c| c.key.as_deref()).map(crate::commands::key_label).unwrap_or_default();
+    let (ink, edge) = if main { (t.on_contrast, t.contrast) } else { (t.text, t.border_strong) };
+    let mut b = row().key(key).h(34.0).px(m::SPACE_2).gap(9.0).center().radius(m::RADIUS_CONTROL).border(1.0, edge).role("button").label(label)
+        .focusable(true).press_on_return().focus_ring(2.0, 2.0, t.accent)
+        .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
+        .child(text(label).font(BASE_MED).color(ink));
+    b = if answers == Answers::Row { b.help(format!("{label}  {keys}")) } else { b.child(text(keys).font(META).color(ink.alpha(0.7))) };
+    b = if main { b.fill(t.contrast).hover_fill(t.contrast.mix(t.canvas, 0.12)) } else { b.hover_fill(t.hover) };
+    match answers { Answers::Beside => b.w(ANSWER_W), Answers::Row => b.grow(1.0).flex_basis(0.0), Answers::Stack => b.w_full() }
+}
+const ANSWER_W: f32 = 176.0;
+
+fn approval_card(s: &State, a: &Approval, t: &Tokens) -> El {
     let automation = (a.tool == "automation").then(|| {
         let args = match &a.args {
             Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
@@ -3559,21 +3640,25 @@ fn approval_card(a: &Approval, k: &Kit, t: &Tokens) -> El {
         automation_approval(&args)
     });
     let (a1, a2, a3) = (a.clone(), a.clone(), a.clone());
-    let mut buttons = row().gap(8.0)
-        .child(Button::new("Allow once").variant(ButtonVariant::Contrast).control_size(ControlSize::Small)
-            .on_press(move |s: &mut State| app::reply_approval(s, &a1, "allow", None)).build(k).key(format!("allow-{}", a.id))
-            .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP));
+    // The place beside the answers, or over them where the column is too narrow for both.
+    let count = if a.grantable { 3.0 } else { 2.0 };
+    let width = s.context_widths.get(COMPOSER_WIDTH).copied().unwrap_or(f32::MAX);
+    let answers = if width >= count * (ANSWER_W + 8.0) + 200.0 { Answers::Beside } else if width >= count * 128.0 + 56.0 { Answers::Row } else { Answers::Stack };
+    let mut buttons = (if answers == Answers::Stack { col() } else { row() }).key("answers").gap(8.0)
+        .child(answer_button(format!("deny-{}", a.id), "Deny", "waiting.deny", false, answers, t)
+            .on_press(move |s: &mut State| app::reply_approval(s, &a3, "deny", None)));
     if a.grantable {
-        buttons = buttons.child(Button::new("Allow for session").variant(ButtonVariant::Outline).control_size(ControlSize::Small)
-            .on_press(move |s: &mut State| app::reply_approval(s, &a2, "allow", Some("session"))).build(k).key(format!("grant-{}", a.id))
-            .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP));
+        buttons = buttons.child(answer_button(format!("grant-{}", a.id), "For this session", "waiting.allow_session", false, answers, t)
+            .on_press(move |s: &mut State| app::reply_approval(s, &a2, "allow", Some("session"))));
     }
-    buttons = buttons.child(Button::new("Deny").variant(ButtonVariant::Ghost).control_size(ControlSize::Small)
-        .on_press(move |s: &mut State| app::reply_approval(s, &a3, "deny", None)).build(k).key(format!("deny-{}", a.id))
-        .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP));
-    let mut card = col().key(format!("approval-{}", a.id)).w_full().gap(10.0).padding(14.0).radius(4.0).fill(t.raised)
-        .border(1.0, t.border).border_sides([0.0, 0.0, 0.0, 3.0], t.accent)
-        .child(row().gap(8.0).center_y().child(text("◆").font(BASE).color(t.accent)).child(text(title).font(BASE_MED).color(t.text)));
+    buttons = buttons.child(answer_button(format!("allow-{}", a.id), "Allow once", "waiting.allow_once", true, answers, t)
+        .on_press(move |s: &mut State| app::reply_approval(s, &a1, "allow", None)));
+    let mut head = row().w_full().gap(11.0).center_y().child(needs_mark(t, 9.0))
+        .child(text(approval_title(a)).font(TextStyle::new(17.0, 700.0).lh(24.0)).color(t.text).wrap().grow(1.0).shrink().min_w(0.0));
+    if let Some(waited) = request_waited(s, &a.session_id) { head = head.child(text(waited).font(META).color(t.muted).key("waited")); }
+    let mut card = col().key(format!("approval-{}", a.id)).w_full().gap(14.0).px(19.0).py(17.0).radius(m::RADIUS_CARD).fill(t.panel)
+        .border(1.0, t.border)
+        .child(head);
     if let Some(r) = &a.reason { card = card.child(text(r.clone()).font(BASE).color(t.secondary).wrap()); }
     if let Some(auto) = automation {
         let mut info = col().w_full().gap(4.0)
@@ -3585,7 +3670,7 @@ fn approval_card(a: &Approval, k: &Kit, t: &Tokens) -> El {
         }
         card = card.child(info);
         if let Some(prompt) = auto.prompt {
-            card = card.child(col().w_full().padding(10.0).radius(4.0).fill(t.panel)
+            card = card.child(col().w_full().px(12.0).py(10.0).radius(m::RADIUS_SMALL).fill(t.canvas)
                 .child(text(prompt).font(BASE).color(t.text).wrap().selectable(true).key("approval-automation-prompt")));
         }
     } else {
@@ -3593,10 +3678,14 @@ fn approval_card(a: &Approval, k: &Kit, t: &Tokens) -> El {
             Some(cmd) => cmd.to_owned(),
             None => clip(&serde_json::to_string_pretty(&a.args).unwrap_or_default(), 1500),
         };
-        card = card.child(col().w_full().padding(10.0).radius(4.0).fill(t.panel)
+        card = card.child(col().w_full().px(12.0).py(10.0).radius(m::RADIUS_SMALL).fill(t.canvas)
             .child(text(detail).font(MONO).color(t.text).wrap().selectable(true)));
     }
-    card.child(buttons)
+    let place = approval_place(s, a).map(|p| text(p).font(BASE).color(t.secondary).truncate().key("approval-place"));
+    if answers != Answers::Beside { return card.children(place).child(buttons.w_full()); }
+    let foot = row().w_full().gap(m::SPACE_3).center_y()
+        .child(row().grow(1.0).shrink().min_w(0.0).children(place.map(|p| p.shrink().min_w(0.0))));
+    card.child(foot.child(buttons))
 }
 
 fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> El {
@@ -3608,6 +3697,10 @@ fn question_card(s: &State, q: &Question, viewed: &str, k: &Kit, t: &Tokens) -> 
 fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
     composer_in(s, id, t, dark, None)
 }
+
+/// Mic, Send and Stop: one square, and one icon size in it.
+const ACTION: f32 = 32.0;
+const ACTION_ICON: f32 = 18.0;
 
 fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Option<(&Kit, &mut Vec<El>)>) -> El {
     let m = &s.model;
@@ -3656,22 +3749,23 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     let labeled = !s.is_phone() && !crate::schedule::mode(s) && id.is_some() && !question_action
         && !id.is_some_and(|id| m.is_manager(id) && busy);
     let send_w = if question_action { base_width(crate::ask::composer_action(s)) * 1.07 + 24.0 }
-        else if labeled && crate::compose::has_send_content(s) {
-            let pills: &[&str] = if busy { &["Interrupt", "Queue", "Steer"] } else { &["Send"] };
+        else if labeled && busy && crate::compose::has_send_content(s) {
+            let pills = ["Interrupt", "Queue", "Steer"];
             pills.iter().map(|p| base_width(p) * 1.07 + 20.0).sum::<f32>() + 6.0 * (pills.len() - 1) as f32
         } else if crate::schedule::mode(s) { base_width("Schedule") * 1.07 + 24.0 }
-        else { 30.0 };
+        else { ACTION };
     let (pad_l, pad_r, gap) = if tight { (8.0, 10.0, 4.0) } else { (content_inset - picker_pad, content_inset, 10.0) };
     // What is left for the model control beside everything else on one row.
     let chrome = 2.0 * picker_pad + caret_w;
     let fixed = pad_l + pad_r + 2.0 * chrome + base_width(&agent_name) + base_width(&effort_name)
-        + 2.0 * crate::metrics::SPACE_1 + 32.0 + 2.0 * gap;
+        + 2.0 * crate::metrics::SPACE_1 + ACTION + 2.0 * gap;
     let icon_w = chrome + 14.0;
     // Where even the icon leaves no room for the action, it takes a row of its own.
     let send_below = width - fixed - send_w < icon_w;
     let model_room = width - fixed - if send_below { 0.0 } else { send_w };
-    // The provider rides in the model control as a muted suffix, so the two read as one choice.
+    // The mark says the provider; its name is in the control's hover, and a second account's stays beside the model.
     let mut model_label = "Change model".to_owned();
+    let mut model_help = None;
     let model_body = if model_ref.is_empty() {
         text("Choose model").font(BASE).color(t.accent)
     } else {
@@ -3680,36 +3774,25 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         let account = crate::accounts::extra_label(s, &provider);
         let provider = crate::accounts::provider_text(s, &provider);
         let name = s.plain_model_name(&model_ref);
-        // The name and provider whole, else the name alone (shortened to no fewer than 8 characters),
-        // else the provider's mark, with the name in its label.
-        let bare = chrome + if provider.is_empty() { 0.0 } else { 18.0 };
-        let full = bare + base_width(&name) + if provider.is_empty() { 0.0 } else { 13.0 + base_width(&provider) };
-        let (shown, with_provider) = if tight { (None, false) }
-            else if full <= model_room { (Some(name.clone()), !provider.is_empty()) }
-            else if let Some(account) = &account {
-                // Without the provider beside it, the name keeps the account; only the model part shortens.
-                let suffixed = |v: &str| format!("{v} · {account}");
-                (shorten(&name, 8, |v| bare + base_width(&suffixed(v)) <= model_room).map(|v| suffixed(&v)), false)
-            }
-            else { (shorten(&name, 8, |v| bare + base_width(v) <= model_room), false) };
-        let mut body = row().gap(4.0).center_y().shrink().min_w(0.0);
+        let suffixed = |v: &str| account.as_ref().map_or_else(|| v.to_owned(), |account| format!("{v} · {account}"));
+        // The name whole, else shortened to no fewer than 8 characters, else the provider's mark alone.
+        let bare = chrome + if provider.is_empty() { 0.0 } else { 20.0 };
+        let shown = if tight { None } else { shorten(&name, 8, |v| bare + base_width(&suffixed(v)) <= model_room).map(|v| suffixed(&v)) };
+        let whole = if provider.is_empty() { name.clone() } else { format!("{name} · {provider}") };
+        let mut body = row().gap(6.0).center_y().shrink().min_w(0.0);
         if !provider.is_empty() || shown.is_none() {
             body = body.child(icon(crate::icons::provider_mark(&mark), 14.0).color(t.text).key("model-logo"));
         }
         if let Some(shown) = shown {
             body = body.child(text(shown).font(BASE).color(t.text).truncate().shrink().min_w(0.0).key("model-name"));
         } else {
-            model_label = if provider.is_empty() { format!("Change model: {name}") } else { format!("Change model: {name} ({provider})") };
+            model_label = format!("Change model: {whole}");
         }
-        if with_provider {
-            body.child(text("·").font(BASE).color(t.muted))
-                .child(text(provider).font(BASE).color(t.muted).truncate().shrink().min_w(0.0).key("provider"))
-        } else {
-            body
-        }
+        model_help = Some(whole);
+        body
     };
     let mut model_control = pick(pickers::Kind::Model, &model_label, model_body.key("model-body")).key("model");
-    if model_label != "Change model" { model_control = model_control.help(model_label.clone()); }
+    if let Some(help) = model_help { model_control = model_control.help(help); }
     selectors = selectors
         .child(model_control)
         .child(pick(pickers::Kind::Effort, "Reasoning effort",
@@ -3746,59 +3829,56 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         ("Dictate into composer", t.secondary)
     };
     let mic_child = if crate::compose::dictation_mic_spinner(s) {
-        Spinner::new().size(17.0).color(mic_color).build(composer_kit(dark)).key("mic-spinner")
+        Spinner::new().size(ACTION_ICON).color(mic_color).build(composer_kit(dark)).key("mic-spinner")
     } else {
-        glyph(&ic::MIC, 17.0, mic_color).key("mic-glyph")
+        glyph(&ic::MIC, ACTION_ICON, mic_color).key("mic-glyph")
     };
-    controls = controls.child(keyed(el().key("mic").size(32.0, 32.0).radius(8.0).center().role("button").label(mic_label)
-        .fill(if recording { t.selection } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+    // Mic, Send and Stop are one size and weight, and have a fill only while they have something to do.
+    controls = controls.child(keyed(el().key("mic").size(ACTION, ACTION).radius(m::RADIUS_CONTROL).center().role("button").label(mic_label)
+        .fill(if recording { t.live } else { rune::Color::TRANSPARENT }).hover_fill(if recording { t.live } else { t.hover })
         .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
         .child(mic_child)
         .on_press(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }), s.is_phone()));
-    let quiet = t.panel;
-    let strong = if dark { t.raised } else { t.row_selected };
+    let quiet = rune::Color::TRANSPARENT;
+    let strong = t.live;
     let send = if question_action {
         let label = crate::ask::composer_action(s);
         let can = crate::compose::can_send(s);
-        keyed(el().key("send").h(30.0).px(12.0).radius(8.0).center().role("button").label(label), s.is_phone())
+        keyed(el().key("send").h(30.0).px(12.0).radius(m::RADIUS_CONTROL).center().role("button").label(label), s.is_phone())
             .child(text(label).font(BASE_MED).color(if can { t.text } else { t.muted }))
             .disabled(!can).fill(if can { strong } else { quiet }).hover_fill(t.hover)
             .on_press(|s: &mut State, tx: &mut Tx| crate::compose::send(s, "send", tx))
-    } else if labeled && crate::compose::has_send_content(s) {
-        // Labeled, state-aware actions: Send when idle; Interrupt, Queue and Steer while busy. The keys
+    } else if labeled && busy && crate::compose::has_send_content(s) {
+        // While the agent works there are three ways to send, so each says which it is. The keys
         // come from the manifest (tooltip); a press runs the same composer send.
         let can = crate::compose::can_send(s);
         let pill = |key: &'static str, label: &'static str, command: &'static str, mode: &'static str| {
             let tip = crate::commands::by_id(command).and_then(|c| c.key.as_deref().map(crate::commands::key_label))
                 .map_or_else(|| label.to_owned(), |k| format!("{label} ({k})"));
-            keyed(el().key(key).h(30.0).px(10.0).radius(8.0).center().role("button").label(label).help(tip), s.is_phone())
+            keyed(el().key(key).h(30.0).px(10.0).radius(m::RADIUS_CONTROL).center().role("button").label(label).help(tip), s.is_phone())
                 .child(text(label).font(BASE_MED).color(if can { t.text } else { t.muted }))
                 .disabled(!can).fill(if can { strong } else { quiet }).hover_fill(t.hover)
                 .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
                 .on_press(move |s: &mut State, tx: &mut Tx| crate::compose::send(s, mode, tx))
         };
-        if busy {
-            row().gap(6.0).center_y().key("send-actions")
-                .child(pill("interrupt", "Interrupt", "composer.interrupt_send", "interrupt"))
-                .child(pill("queue", "Queue", "composer.queue", "queue"))
-                .child(pill("steer", "Steer", "composer.steer", "send"))
-        } else {
-            row().key("send-actions").child(pill("send", "Send", "session.send", "send"))
-        }
+        row().gap(6.0).center_y().key("send-actions")
+            .child(pill("interrupt", "Interrupt", "composer.interrupt_send", "interrupt"))
+            .child(pill("queue", "Queue", "composer.queue", "queue"))
+            .child(pill("steer", "Steer", "composer.steer", "send"))
     } else if busy && !crate::compose::has_send_content(s) {
-        keyed(el().key("stop").size(30.0, 30.0).radius(8.0).center().role("button").label("Interrupt"), s.is_phone())
-            .fill(strong).child(el().size(9.0, 9.0).radius(2.0).fill(t.text))
+        keyed(el().key("stop").size(ACTION, ACTION).radius(m::RADIUS_CONTROL).center().role("button").label("Interrupt"), s.is_phone())
+            .fill(strong).child(el().size(10.0, 10.0).radius(2.0).fill(t.text))
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
             .on_press(|s: &mut State| app::interrupt(s))
     } else {
         let scheduling = crate::schedule::mode(s);
         let can = crate::compose::can_send(s) && (!scheduling || crate::schedule::ready(s));
         let button = if scheduling {
-            el().key("send").h(30.0).px(12.0).radius(8.0).center().role("button").label("Schedule")
+            el().key("send").h(30.0).px(12.0).radius(m::RADIUS_CONTROL).center().role("button").label("Schedule")
                 .child(text("Schedule").font(BASE_MED).color(if can { t.text } else { t.muted }))
         } else {
-            el().key("send").size(30.0, 30.0).radius(8.0).center().role("button").label("Send message")
-                .child(glyph(&ic::ARROW_UP, 15.0, if can { t.text } else { t.muted }))
+            el().key("send").size(ACTION, ACTION).radius(m::RADIUS_CONTROL).center().role("button").label("Send message")
+                .child(glyph(&ic::ARROW_UP, ACTION_ICON, if can { t.text } else { t.secondary }))
         };
         keyed(button, s.is_phone()).disabled(!can).fill(if can { strong } else { quiet })
             .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
@@ -3875,7 +3955,9 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         (Some(st), _) => Some(crate::scm::branch_label(st)),
         (None, Some(Err(_))) => None,
         _ => checkout.and_then(|c| c.branch),
-    };
+    }
+    // The main branch is the usual place and goes unsaid.
+    .filter(|branch| !app::main_branch(branch));
     let line_gap = if tight { 4.0 } else { 8.0 };
     use crate::resources_ui::{Chips, chips_width};
     let items = FooterItems {
@@ -3884,7 +3966,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         branch,
         detached: ok.is_some_and(|st| st.head.detached),
         worktree: linked,
-        chips: [chips_width(s, Chips::Full, tight), chips_width(s, Chips::Short, tight)],
+        chips: chips_width(s, Chips::Full, tight),
         timer,
     };
     let room = width - content_inset - 21.0 - 2.0 * line_gap;
@@ -3926,7 +4008,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
 // ------------------------------------------------------------------------------- right sidebar
 
 fn right_sidebar(s: &State, t: &Tokens, window_w: f32) -> El {
-    let mut tabs = row().w_full().gap(4.0).padding(4.0).radius(8.0).fill(t.panel);
+    let mut tabs = row().w_full().gap(4.0).padding(4.0).radius(m::RADIUS_CARD).fill(t.panel);
     if let Some(sections) = crate::commands::manifest()["navigation"]["right_sidebar"]["section"].as_array() {
         for section in sections {
             let Some(id @ ("context" | "inspector")) = section["id"].as_str() else { continue; };
@@ -3960,7 +4042,7 @@ fn inspector_panel(s: &State, t: &Tokens) -> El {
     let model = ses.map(|x| x.model.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| "Not reported".into());
     let data = s.inspector_panel.as_ref().filter(|(id, _)| id == sid).map(|(_, d)| d);
     let used = s.context.get(sid).map(|&(used, _)| used);
-    let mut stats = col().w_full().gap(5.0).padding(10.0).radius(8.0).fill(t.panel).border(1.0, t.border)
+    let mut stats = col().w_full().gap(5.0).padding(10.0).radius(m::RADIUS_CARD).fill(t.panel).border(1.0, t.border)
         .child(crate::composer_usage::field("Model", model, t))
         .child(crate::composer_usage::field("Context", used.map_or_else(|| "Not reported".into(), fmt::count), t));
     if let Some(d) = data {
@@ -4612,7 +4694,7 @@ mod tests {
         state.alerts.dismissed.insert("b-api_unreported".into());
         let mut rt = rune::Runtime::new(state, |s, _| {
             let (k, t, mut layer) = (crate::theme::kit(false), tokens(false), Vec::new());
-            let strip = tab_strip(s, s.layout.focused().id, k, &t, &mut layer);
+            let strip = tab_strip(s, s.layout.focused().id, false, k, &t, &mut layer);
             col().w(1200.0).child(crate::alerts::banner_view(s, &t).unwrap_or_else(el)).child(strip)
                 .child(composer(s, Some("s"), tokens(false), false))
         }, (1200.0, 600.0), rune::Env::new(false, 1.0));
@@ -4623,7 +4705,7 @@ mod tests {
             rt.frame(0.05);
             seen.extend(rt.elements().iter().filter(|e| e.focused).filter_map(|e| e.label.clone().or_else(|| e.key.clone())));
         }
-        for name in ["Go", "New session", "Group menu", "9%"] {
+        for name in ["New session", "Group menu", "9%"] {
             assert!(seen.iter().any(|k| k == name), "Tab never reaches {name}: {seen:?}");
         }
     }
@@ -4725,7 +4807,7 @@ mod tests {
         };
         let main = |label: &str| Some(format!("Switch branch: {label}"));
         let (checkout, row, label) = line(Some("/tmp/r"), None, json!("main"), true);
-        assert_eq!((checkout.worktree, row, label), (None, vec!["place-name", "branch-name"], main("main")));
+        assert_eq!((checkout.worktree, row, label), (None, vec!["place-name"], None), "the project's own checkout on main says neither");
         // A linked worktree while Source Control shows the main checkout: its branch, none of the other's data.
         let (checkout, row, label) = line(Some("/tmp/r/.wt/f"), None, json!("main"), true);
         assert!(!checkout.shown);
@@ -4735,15 +4817,15 @@ mod tests {
         assert_eq!(row, ["place-worktree", "place-name", "branch-name"]);
         // Source Control on a worktree, the session in the main checkout.
         let (checkout, row, _) = line(Some("/tmp/r"), Some("/tmp/r/.wt/f"), json!("main"), true);
-        assert_eq!((checkout.shown, checkout.worktree, row), (false, None, vec!["place-name", "branch-name"]));
+        assert_eq!((checkout.shown, checkout.worktree, row), (false, None, vec!["place-name"]));
         let (_, row, _) = line(Some("/tmp/r"), None, json!("main"), false);
-        assert_eq!(row, ["place-name", "branch-name"], "No upstream");
+        assert_eq!(row, ["place-name"], "No upstream");
         let (_, _, label) = line(Some("/tmp/r"), None, json!("detached"), false);
         assert_eq!(label, main("0123456"));
         let (_, row, _) = line(Some("/tmp/r"), None, Value::Null, false);
         assert_eq!(row, ["place-name"], "not a repository");
         let (_, row, _) = line(None, None, json!("main"), true);
-        assert_eq!(row, ["place-name", "branch-name"], "a draft");
+        assert_eq!(row, ["place-name"], "a draft");
     }
 
     const LONG_BRANCH: &str = "feature/a-sixty-character-branch-name-for-footer-overlap-xx";
@@ -4811,7 +4893,7 @@ mod tests {
     #[test]
     fn a_shortened_folder_keeps_its_start_and_takes_the_room_the_timer_leaves() {
         let items = FooterItems { head: "/a/".into(), name: "repo-feature".into(), branch: None, detached: false,
-            worktree: true, chips: [100.0, 40.0], timer: ["5.3s".into(), "5.3s".into()] };
+            worktree: true, chips: 40.0, timer: ["5.3s".into(), "5.3s".into()] };
         let fixed = 28.0 + mono_width("5.3s");
         for (room, want) in [(fixed + mono_width("repo-feature"), "repo-feature"), (fixed + mono_width("repo-feat…"), "repo-feat…"), (100.0, "repo-fea…")] {
             assert_eq!(fit_footer(room, &items).name, want, "{room}");
@@ -4882,7 +4964,7 @@ mod tests {
                 let model = nodes.iter().find(|e| e.key.as_deref() == Some("model")).unwrap();
                 if window == 600 {
                     assert!(!nodes.iter().any(|e| matches!(e.key.as_deref(), Some("model-name" | "provider"))), "{case}");
-                    assert_eq!(model.label.as_deref(), Some("Change model: a-rather-long-model-name-here (x)"), "{case}");
+                    assert_eq!(model.label.as_deref(), Some("Change model: a-rather-long-model-name-here · x"), "{case}");
                 } else if let Some(e) = nodes.iter().find(|e| e.key.as_deref() == Some("model-name")) {
                     let value = e.text.as_deref().unwrap();
                     assert!(value.trim_end_matches('…').chars().count() >= 8, "{case}: {value}");
@@ -4927,7 +5009,7 @@ mod tests {
         let branch = format!("Switch branch: {LONG_BRANCH}");
         let order = |send: bool| {
             let mut want = vec!["Message", "1.2M tok", "Change agent", "Change model", "Reasoning effort", "Dictate into composer"];
-            if send { want.push("Send"); }
+            if send { want.push("Send message"); }
             want.extend([branch.as_str(), "0/1 subagent"]);
             want.iter().map(|x| x.to_string()).collect::<Vec<_>>()
         };
@@ -5018,7 +5100,7 @@ mod tests {
         state.layout.focused_mut().tabs = vec![Tab::Diff("one.rs".into(), None), Tab::Diff("two.rs".into(), None)];
         state.layout.focused_mut().active = Some(0);
         let mut rt = rune::Runtime::new(state, |s: &State, _: &mut rune::Cx<State>| {
-            tab_strip(s, 1, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new())
+            tab_strip(s, 1, false, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new())
         }, (600.0, 100.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);
         assert!(!keyed(&rt, "tab-close:1:0") && !keyed(&rt, "tab-close:1:1"), "no close button before hover");
@@ -5036,7 +5118,7 @@ mod tests {
         state.layout.focused_mut().tabs = (0..7).map(|i| Tab::Diff(format!("tab-{i}.rs"), None)).collect();
         state.layout.focused_mut().active = Some(0);
         let mut rt = rune::Runtime::new(state, |s: &State, _: &mut rune::Cx<State>| {
-            tab_strip(s, 1, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new())
+            tab_strip(s, 1, false, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new())
         }, (800.0, 100.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);
         rt.update(|s, tx| { s.tab_reveal = Some((1, 6)); s.layout.focused_mut().active = Some(6); crate::app::poll(s, 0.0, tx); });
@@ -5055,7 +5137,7 @@ mod tests {
             state.layout.focused_mut().tabs = vec![Tab::Diff(title.into(), None)];
             state.layout.focused_mut().active = Some(0);
             let mut rt = rune::Runtime::new(state, |s: &State, _: &mut rune::Cx<State>| {
-                tab_strip(s, 1, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new())
+                tab_strip(s, 1, false, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new())
             }, (600.0, 100.0), rune::Env::new(false, 1.0));
             rt.frame(0.0);
             let tab = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("d::"))).unwrap();
@@ -5084,7 +5166,7 @@ mod tests {
         state.layout.focused_mut().tabs = vec![Tab::File(file), Tab::Diff("one.rs".into(), None)];
         state.layout.focused_mut().active = Some(0);
         let mut rt = rune::Runtime::new(state, |s: &State, _: &mut rune::Cx<State>| {
-            tab_strip(s, 1, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new())
+            tab_strip(s, 1, false, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new())
         }, (600.0, 100.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);
         assert!(keyed(&rt, "tab-dirty:1:0"), "a dirty file tab has its dot");
@@ -5110,7 +5192,7 @@ mod tests {
         let mut rt = rune::Runtime::new(state, |s: &State, _: &mut rune::Cx<State>| {
             let mut layer = Vec::new();
             crate::editor::tabs::menu_view(s, &crate::theme::tokens(false), (800.0, 600.0), &mut layer);
-            rune_kit::root(tab_strip(s, 1, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new()), layer)
+            rune_kit::root(tab_strip(s, 1, false, crate::theme::kit(false), &crate::theme::tokens(false), &mut Vec::new()), layer)
         }, (800.0, 600.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);
         assert_eq!(rt.state.layout.focused().preview, Some(Tab::File(crate::layout::FileRef { project: "p1".into(), root: "/w".into(), path: "main.rs".into() })));
@@ -5379,6 +5461,53 @@ mod sidebar_tests {
         state.left_w = DEFAULT_LEFT_W;
         state.right_w = DEFAULT_RIGHT_W;
         state
+    }
+
+    fn listed(now: f64) -> State {
+        let mut s = state();
+        let row = |id: &str, status: &str, archived: bool| json!({"id": id, "project_id": "p", "title": id, "status": status,
+            "model": "x/m", "agent": "build", "archived": archived, "created": now, "updated": now});
+        let mut child = row("c1", "running", false); child["parent_id"] = json!("busy");
+        let mut done = row("c2", "idle", false); done["parent_id"] = json!("busy");
+        s.model.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 2},
+            "projects": [{"id": "p", "name": "nexus", "created": 1.0, "path": "/tmp/nexus"}],
+            "sessions": [row("idle", "idle", false), row("busy", "running", false), row("asks", "idle", false), child, done],
+            "running": [{"session_id": "busy"}, {"session_id": "c1"}],
+            "approvals": [{"id": "a", "session_id": "asks", "tool": "bash", "args": {"command": "ls"}}], "questions": []
+        }));
+        s
+    }
+
+    #[test]
+    fn sessions_that_need_you_and_work_come_before_the_dates() {
+        let now = crate::fmt::now();
+        let s = listed(now);
+        let groups = session_groups(&s.model, s.model.roots_of("p", false), now);
+        let seen: Vec<(&str, Vec<&str>)> = groups.iter().map(|g| (g.title, g.rows.iter().map(|r| r.id.as_str()).collect())).collect();
+        assert_eq!(seen, [("Needs you", vec!["asks"]), ("Working", vec!["busy"]), ("Today", vec!["idle"])]);
+        assert_eq!(groups.iter().map(|g| g.state).collect::<Vec<_>>(), [true, true, false]);
+    }
+
+    #[test]
+    fn a_row_counts_its_working_subagents_of_all() {
+        let s = listed(crate::fmt::now());
+        assert_eq!(subagent_count(&s.model, "busy", false), Some((1, 2)));
+        assert_eq!(subagent_count(&s.model, "idle", false), None, "no subagents, no count");
+    }
+
+    #[test]
+    fn an_idle_row_is_one_line_without_a_mark() {
+        let _guard = lock();
+        let mut s = listed(crate::fmt::now());
+        s.project = Some("p".into());
+        let mut rt = rune::Runtime::new(s, view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let shown = |key: &str| rt.elements().into_iter().any(|e| e.key.as_deref() == Some(key));
+        assert!(shown("row-status-busy") && shown("row-status-asks"));
+        assert!(!shown("row-status-idle"), "an idle session has no mark");
+        let (idle, busy) = (rect(&rt, "idle")[3], rect(&rt, "busy")[3]);
+        assert!(idle < busy, "only the session with subagents has a second line: {idle} {busy}");
     }
 
     fn runtime(width: f32) -> rune::Runtime<State> {
@@ -5699,14 +5828,14 @@ mod popup_overlay_tests {
             rt.frame(0.1);
             let before = timeline(&rt);
             let card = info(&rt, "composer-card").rect;
-            assert_eq!(crate::compose::composer_corners(&rt.state), [14.0; 4]);
+            assert_eq!(crate::compose::composer_corners(&rt.state), [crate::metrics::RADIUS_MESSAGE; 4]);
             rt.update(|s, _| {
                 let items = (0..6).map(|i| crate::compose::Input {
                     id: format!("input-{i}"), mode: if i == 0 { "steer" } else { "queue" }.into(), label: format!("pending message {i}"), text: String::new(),
                 }).collect();
                 s.inputs.by_session.insert("s".into(), (items, false));
             });
-            assert_eq!(crate::compose::composer_corners(&rt.state), [4.0, 4.0, 14.0, 14.0]);
+            assert_eq!(crate::compose::composer_corners(&rt.state), [4.0, 4.0, crate::metrics::RADIUS_MESSAGE, crate::metrics::RADIUS_MESSAGE]);
             for elapsed in [0.0, 0.5] {
                 rt.frame(elapsed);
                 let pending = info(&rt, "pending").rect;

@@ -1,20 +1,21 @@
 //! The ticket board (`board.open`, plan 102): To do, In progress and Done for this project or all
-//! projects. Cards show only the title, id, question or Now, checklist progress and whether an
-//! agent is running; clicking selects a card for the ticket panel that follows in the next task.
+//! projects. The middle column holds Needs you over Working. Only a card that needs you is filled; To do
+//! and Done are lines. Clicking a ticket opens it in the panel (`board_panel.rs`). Look: Nexus Prime's DESIGN.md.
 
 use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::Kit;
-use rune_kit::ScrollBar;
+use rune_kit::{Kit, ScrollBar};
 use serde_json::Value;
 
 use crate::app::{Centre, State};
 use crate::icons as ic;
 use crate::net;
 use crate::theme::Tokens;
-use crate::ui::{BASE, BASE_MED, META};
+use crate::metrics as m;
+use crate::ui::{BASE, BASE_MED, META, META_MED, MONO};
 
-const PAGE_TITLE: rune::TextStyle = rune::TextStyle::new(24.0, 400.0).lh(32.0);
-const DONE_PAGE: usize = 20;
+const PAGE_TITLE: rune::TextStyle = rune::TextStyle::new(20.0, 700.0).lh(28.0);
+/// How many Done tickets show before Show all.
+pub(crate) const DONE_PAGE: usize = 5;
 pub(crate) const EMPTY_BOARD_TEXT: &str =
     "A ticket is work you hand to an agent. It keeps the goal, the progress and any question for you.";
 
@@ -30,6 +31,8 @@ pub struct Board {
     pub error: Option<String>,
     pub selected: Option<String>,
     pub show_all_done: bool,
+    /// The header's project switch is open.
+    pub scope_open: bool,
     /// Tickets that need the user across all projects, for the rail entry.
     pub needs_count: usize,
     /// The ticket panel at the right (`board_panel.rs`).
@@ -369,32 +372,14 @@ fn day_label(secs: f64) -> String {
         return String::new();
     };
     let now = crate::fmt::now();
-    let same_year = crate::fmt::local_ymd(now).map(|(ny, ..)| ny) == Some(y);
-    if same_year {
-        format!("{d} {month}")
-    } else {
-        format!("{d} {month} {y}")
-    }
+    let day = |back: f64| crate::fmt::local_ymd(now - back * 86400.0) == Some((y, m, d));
+    if day(0.0) { return "Today".to_owned(); }
+    if day(1.0) { return "Yesterday".to_owned(); }
+    // A year is said once the day and month alone could mean another one.
+    if now - secs < 300.0 * 86400.0 { format!("{d} {month}") } else { format!("{d} {month} {y}") }
 }
 
-fn waited_label(asked: f64) -> String {
-    if !(asked.is_finite() && asked > 0.0) {
-        return String::new();
-    }
-    let d = (crate::fmt::now() - asked).max(0.0);
-    if d < 60.0 {
-        "now".into()
-    } else if d < 3600.0 {
-        format!("{} m", (d / 60.0).round().max(1.0) as u64)
-    } else if d < 86400.0 {
-        format!("{} h", (d / 3600.0).round().max(1.0) as u64)
-    } else if d < 86400.0 * 14.0 {
-        format!("{} d", (d / 86400.0).round().max(1.0) as u64)
-    } else {
-        format!("{} w", (d / 604800.0).round().max(1.0) as u64)
-    }
-}
-
+/// A card's first words: what kind of answer it waits for.
 fn kind_label(kind: &str) -> &'static str {
     match kind {
         "decision" => "Decision",
@@ -405,553 +390,295 @@ fn kind_label(kind: &str) -> &'static str {
     }
 }
 
+pub(crate) fn title_of(v: &Value) -> &str {
+    v["title"].as_str().filter(|x| !x.trim().is_empty()).unwrap_or("Untitled")
+}
+
+/// `NEX-14`, with its project where tickets of several are mixed.
+pub(crate) fn id_text(v: &Value, all: bool) -> String {
+    let id = v["id"].as_str().unwrap_or_default();
+    if !all { return id.to_owned(); }
+    format!("{id} · {}", v["project_name"].as_str().filter(|x| !x.trim().is_empty()).unwrap_or("Global"))
+}
+
+/// Where a ticket's work is: its worktree's name, or its branch; nothing for the main checkout.
+pub(crate) fn place(v: &Value) -> Option<(String, bool)> {
+    let text = |key: &str| v[key].as_str().map(str::trim).filter(|x| !x.is_empty());
+    if let Some(path) = text("worktree") {
+        return Some((path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_owned(), true));
+    }
+    text("branch").filter(|b| !crate::app::main_branch(b)).map(|b| (b.to_owned(), false))
+}
+
+/// The done-when list as done of all; `None` without one.
+pub(crate) fn checks(v: &Value) -> Option<(u64, u64)> {
+    let total = v["checks"]["total"].as_u64().filter(|n| *n > 0)?;
+    Some((v["checks"]["done"].as_u64().unwrap_or(0), total))
+}
+
+/// The ticket's session's subagents, as working of all.
+pub(crate) fn subagents(s: &State, v: &Value) -> Option<(usize, usize)> {
+    crate::ui::subagent_count(&s.model, v["session"]["id"].as_str()?, !s.is_live())
+}
+
+/// Whether tickets of several projects are on screen.
+pub(crate) fn mixed(s: &State) -> bool { scope(s).0 }
+
 fn open_card(s: &mut State, id: &str, tx: &mut Tx) {
     s.board.selected = Some(id.to_owned());
     crate::board_panel::open_ticket(s, id);
     tx.focus("board-list", tx.by_keys());
 }
 
-fn card(s: &State, t: &Tokens, v: &Value) -> El {
+fn pressable(s: &State, id: &str, label: String, body: El) -> El {
+    let id_owned = id.to_owned();
+    body.key(format!("board-card-{id}"))
+        .w_full()
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .no_focus_ring()
+        .focus_selected(s.board.selected.as_deref() == Some(id))
+        .on_press(move |s: &mut State, tx: &mut Tx| open_card(s, &id_owned, tx))
+}
+
+/// A ticket in progress. One that needs you is filled and says what it asks; one being worked on is an
+/// outline with its title, place and figures.
+fn card(s: &State, k: &Kit, t: &Tokens, v: &Value) -> El {
     let id = v["id"].as_str().unwrap_or_default();
-    let title = v["title"]
-        .as_str()
-        .filter(|x| !x.trim().is_empty())
-        .unwrap_or("Untitled");
+    let title = title_of(v);
     let selected = s.board.selected.as_deref() == Some(id);
     let needs = needs_you(v);
     let busy = is_busy(v);
     let error = v["error"].as_str().filter(|x| !x.trim().is_empty());
-    let project = if s.board.all {
-        Some(
-            v["project_name"]
-                .as_str()
-                .filter(|x| !x.trim().is_empty())
-                .unwrap_or("Global"),
-        )
+    let mark = if needs.is_some() {
+        Some(crate::ui::needs_mark(t, 8.0))
+    } else if busy {
+        Some(rune_kit::Spinner::new().size(12.0).color(t.info).build(k))
     } else {
         None
     };
-    let meta = match project {
-        Some(p) => format!("{id} · {p}"),
-        None => id.to_owned(),
-    };
-    let body = if let Some(e) = error {
-        (e.to_owned(), t.error)
-    } else if let Some(n) = needs {
-        (
-            n["question"]
-                .as_str()
-                .unwrap_or("Waiting for you")
-                .to_owned(),
-            t.text,
-        )
-    } else {
-        (
-            v["now"].as_str().unwrap_or_default().to_owned(),
-            t.secondary,
-        )
-    };
-    let mut top = row().w_full().gap(6.0).center_y();
-    if let Some(n) = needs {
-        let kind = n["kind"].as_str().unwrap_or("");
-        top = top.child(
-            text(kind_label(kind).to_owned())
-                .font(META)
-                .color(t.warning)
-                .shrink(),
-        );
+    let since = needs.map_or(&v["updated"], |n| &n["asked"]).as_f64().filter(|x| *x > 0.0);
+    let mut head = row().w_full().gap(9.0).items_start()
+        .child(el().w(14.0).h(20.0).center().children(mark))
+        .child(text(title.to_owned()).font(BASE_MED).color(t.text).wrap().max_lines(2).grow(1.0).shrink().min_w(0.0));
+    if let Some(at) = since {
+        head = head.child(el().h(20.0).center().child(text(crate::fmt::rel_time(at, s.now)).font(META).color(t.muted)));
     }
-    top = top.child(
-        text(meta)
-            .font(META)
-            .color(t.muted)
-            .truncate()
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0),
-    );
-    if let Some(n) = needs {
-        let wait = n["asked"].as_f64().map(waited_label).unwrap_or_default();
-        if !wait.is_empty() {
-            top = top.child(text(wait).font(META).color(t.muted).shrink());
+    let said = match (error, needs) {
+        (Some(e), _) => Some((e.to_owned(), t.error)),
+        (None, Some(n)) => Some((n["question"].as_str().filter(|q| !q.trim().is_empty()).unwrap_or("Waiting for you").to_owned(), t.text)),
+        (None, None) => None,
+    };
+    let who = match needs {
+        Some(n) => format!("{} · {}", kind_label(n["kind"].as_str().unwrap_or("")), id_text(v, mixed(s))),
+        None => id_text(v, mixed(s)),
+    };
+    let mut foot = row().w_full().h(18.0).pl(23.0).gap(12.0).center_y()
+        .child(text(who).font(META).color(t.muted).truncate().shrink().min_w(0.0));
+    if needs.is_none() {
+        if let Some((name, linked)) = place(v) {
+            foot = foot.child(row().gap(5.0).center_y().shrink().min_w(0.0)
+                .children(linked.then(|| rune::icon(&ic::WORKTREE, 13.0).color(t.muted)))
+                .child(text(if linked { name } else { format!("⌥ {name}") }).font(META).color(t.muted).truncate().shrink().min_w(0.0)));
         }
-    } else if busy {
-        top = top.child(text("Running").font(META).color(t.info).shrink());
     }
-    let checks = v["checks"]["total"].as_u64().unwrap_or(0);
-    let mut body_col = col()
-        .w_full()
-        .gap(4.0)
-        .justify_start()
-        .child(top)
-        .child(
-            text(title.to_owned())
-                .font(BASE_MED)
-                .color(t.text)
-                .wrap()
-                .max_lines(2),
-        );
-    if !body.0.trim().is_empty() {
-        body_col = body_col.child(text(body.0).font(BASE).color(body.1).wrap().max_lines(2));
-    }
-    if checks > 0 {
-        let done = v["checks"]["done"].as_u64().unwrap_or(0);
-        body_col = body_col.child(text(format!("{done}/{checks}")).font(META).color(t.muted));
+    foot = foot.child(el().grow(1.0));
+    if let Some((done, total)) = checks(v) { foot = foot.child(text(format!("✓ {done}/{total}")).font(MONO).color(t.muted)); }
+    if needs.is_none() {
+        if let Some((working, total)) = subagents(s, v) {
+            let ink = if working > 0 { t.text } else { t.muted };
+            foot = foot.child(row().gap(5.0).center_y().child(rune::icon(&ic::BRANCH, 12.0).color(ink))
+                .child(text(format!("{working}/{total}")).font(MONO).color(ink)));
+        }
     }
     let label = format!(
         "{title}, {id}{}{}",
         if needs.is_some() { ", needs you" } else { "" },
-        if busy { ", running" } else { "" }
+        if busy { ", working" } else { "" }
     );
-    let id_owned = id.to_owned();
-    let base = el()
-        .key(format!("board-card-{id}"))
-        .w_full()
-        .radius(6.0)
-        .px(10.0)
-        .py(8.0)
-        .role("button")
-        .label(label)
-        .child(body_col)
-        .focusable(true)
-        .no_focus_ring()
-        .focus_selected(selected)
-        .on_press(move |s: &mut State, tx: &mut Tx| open_card(s, &id_owned, tx));
-    if selected {
-        base.fill(t.row_selected)
-    } else if needs.is_some() {
-        base.fill(t.panel).hover_fill(t.hover)
-    } else {
-        base.border(1.0, t.border).fill(rune::Color::TRANSPARENT).hover_fill(t.hover)
-    }
+    let body = col().gap(3.0).px(13.0).py(11.0).radius(m::RADIUS_CARD)
+        .border(1.0, if selected { t.secondary } else { t.border })
+        .child(head)
+        .children(said.map(|(words, ink)| text(words).font(BASE).color(ink).wrap().max_lines(3).pl(23.0)))
+        .child(foot);
+    let body = if needs.is_some() { body.fill(t.panel) } else { body.hover_fill(t.hover) };
+    pressable(s, id, label, body)
 }
 
-fn done_row(s: &State, t: &Tokens, v: &Value) -> El {
+/// A To do or Done ticket: one line over a hairline.
+fn line(s: &State, t: &Tokens, v: &Value, done: bool) -> El {
     let id = v["id"].as_str().unwrap_or_default();
-    let title = v["title"]
-        .as_str()
-        .filter(|x| !x.trim().is_empty())
-        .unwrap_or("Untitled");
+    let title = title_of(v);
     let selected = s.board.selected.as_deref() == Some(id);
-    let at = v["done_at"]
-        .as_f64()
-        .unwrap_or_else(|| v["updated"].as_f64().unwrap_or(0.0));
-    let date = day_label(at);
-    let mut line = row()
-        .w_full()
-        .min_h(28.0)
-        .gap(8.0)
-        .center_y()
-        .px(10.0)
-        .py(4.0)
-        .radius(6.0)
-        .child(
-            text(title.to_owned())
-                .font(BASE)
-                .color(if selected { t.text } else { t.secondary })
-                .truncate()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0),
-        );
-    if !date.is_empty() {
-        line = line.child(text(date.clone()).font(META).color(t.muted).shrink());
-    }
-    let label = if date.is_empty() {
-        format!("{title}, {id}, done")
+    let error = v["error"].as_str().filter(|x| !x.trim().is_empty());
+    let (right, label) = if done {
+        let at = v["done_at"].as_f64().or_else(|| v["updated"].as_f64()).unwrap_or(0.0);
+        let date = day_label(at);
+        let label = if date.is_empty() { format!("{title}, {id}, done") } else { format!("{title}, {id}, done {date}") };
+        (date, label)
     } else {
-        format!("{title}, {id}, done {date}")
+        (id_text(v, mixed(s)), format!("{title}, {id}, to do"))
     };
-    let id_owned = id.to_owned();
-    let base = el()
-        .key(format!("board-card-{id}"))
-        .w_full()
-        .role("button")
-        .label(label)
-        .child(line)
-        .focusable(true)
-        .no_focus_ring()
-        .focus_selected(selected)
-        .on_press(move |s: &mut State, tx: &mut Tx| open_card(s, &id_owned, tx));
-    if selected {
-        base.fill(t.row_selected)
-    } else {
-        base.hover_fill(t.hover)
+    let ink = if selected || !done { t.text } else { t.secondary };
+    let mut body = col().py(8.0).gap(2.0).border_sides([0.0, 0.0, 1.0, 0.0], if selected { t.secondary } else { t.border })
+        .child(row().w_full().gap(12.0).center_y()
+            .child(text(title.to_owned()).font(BASE).color(ink).truncate().grow(1.0).shrink().min_w(0.0))
+            .child(text(right).font(META).color(t.muted)));
+    if let Some(e) = error { body = body.child(text(e.to_owned()).font(META).color(t.error).wrap().max_lines(2)); }
+    pressable(s, id, label, body.hover_fill(t.hover))
+}
+
+fn group_head(key: &str, label: &str, count: usize, t: &Tokens) -> El {
+    row().key(format!("board-heading-{key}")).w_full().gap(8.0).pb(8.0).center_y().role("heading")
+        .child(text(label.to_owned()).font(META_MED).color(t.muted))
+        .child(text(count.to_string()).font(META).color(t.muted))
+}
+
+fn empty_line(key: &str, words: &str, t: &Tokens) -> El {
+    text(words.to_owned()).font(META).color(t.muted).py(4.0).key(format!("board-empty-{key}"))
+}
+
+/// One column, scrolling on its own. The scroll bar stands in the gap, not over the rows.
+fn column(key: &'static str, share: f32, content: El, t: &Tokens) -> El {
+    col().key(format!("board-col-{key}")).grow(share).flex_basis(0.0).shrink().min_w(0.0).min_h(0.0).h_full().justify_start()
+        .child(col().key(format!("board-list-{key}")).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default())
+            .child(content.key(format!("board-content-{key}")).w_full().pb(16.0).justify_start())
+            .scroll_bar_styled(crate::theme::scroll_style(t)))
+}
+
+fn todo_column(s: &State, t: &Tokens, rows: &[&Value]) -> El {
+    let mut c = col().child(group_head("todo", "To do", rows.len(), t));
+    if rows.is_empty() { c = c.child(empty_line("todo", "Nothing waits to be started", t)); }
+    column("todo", 0.9, c.children(rows.iter().map(|v| line(s, t, v, false))), t)
+}
+
+fn progress_column(s: &State, k: &Kit, t: &Tokens, rows: &[&Value]) -> El {
+    let (needs, working): (Vec<&Value>, Vec<&Value>) = rows.iter().partition(|v| needs_you(v).is_some());
+    let mut c = col().gap(20.0);
+    for (key, label, rows) in [("needs", "Needs you", &needs), ("working", "Working", &working)] {
+        if rows.is_empty() { continue; }
+        c = c.child(col().key(format!("board-group-{key}")).w_full()
+            .child(group_head(key, label, rows.len(), t))
+            .child(col().w_full().gap(8.0).children(rows.iter().map(|v| card(s, k, t, v)))));
     }
-}
-
-fn heading_row(key: &str, label: &str, count: usize, t: &Tokens, strong: bool) -> El {
-    row()
-        .key(format!("board-heading-{key}"))
-        .w_full()
-        .gap(6.0)
-        .center_y()
-        .px(10.0)
-        .child(
-            text(label.to_owned())
-                .font(BASE_MED)
-                .color(if strong { t.text } else { t.secondary })
-                .shrink(),
-        )
-        .child(text(count.to_string()).font(META).color(t.muted).shrink())
-}
-
-fn empty_line(key: &str, label: &str, t: &Tokens) -> El {
-    text(format!("No tickets in {label}"))
-        .font(META)
-        .color(t.muted)
-        .px(10.0)
-        .py(4.0)
-        .key(format!("board-empty-{key}"))
-}
-
-fn scroll_list(key: &str, content: El, t: &Tokens) -> El {
-    col()
-        .key(format!("board-list-{key}"))
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .child(content)
-        .scroll_bar_styled(crate::theme::scroll_style(t))
-}
-
-fn column_shell(key: &'static str, label: &str, count: usize, grow: f32, content: El, t: &Tokens) -> El {
-    col()
-        .key(format!("board-col-{key}"))
-        .grow(grow)
-        .shrink()
-        .min_w(0.0)
-        .min_h(0.0)
-        .h_full()
-        .gap(8.0)
-        .justify_start()
-        .child(heading_row(key, label, count, t, true))
-        .child(scroll_list(key, content, t))
-}
-
-fn column(key: &'static str, label: &str, cards: &[&Value], s: &State, t: &Tokens) -> El {
-    if key == "progress" {
-        let needs: Vec<&Value> = cards
-            .iter()
-            .filter(|v| needs_you(v).is_some())
-            .copied()
-            .collect();
-        let working: Vec<&Value> = cards
-            .iter()
-            .filter(|v| needs_you(v).is_none())
-            .copied()
-            .collect();
-        let mut content = col()
-            .key(format!("board-content-{key}"))
-            .w_full()
-            .gap(18.0)
-            .justify_start();
-        if needs.is_empty() && working.is_empty() {
-            content = content.child(empty_line(key, label, t));
-        } else {
-            if !needs.is_empty() {
-                let mut group = col()
-                    .key("board-group-needs")
-                    .w_full()
-                    .gap(6.0)
-                    .child(heading_row("needs", "Needs you", needs.len(), t, false));
-                for v in needs {
-                    group = group.child(card(s, t, v));
-                }
-                content = content.child(group);
-            }
-            if !working.is_empty() {
-                let mut group = col()
-                    .key("board-group-working")
-                    .w_full()
-                    .gap(6.0)
-                    .child(heading_row("working", "Working", working.len(), t, false));
-                for v in working {
-                    group = group.child(card(s, t, v));
-                }
-                content = content.child(group);
-            }
-        }
-        return column_shell(key, label, cards.len(), 1.3, content, t);
+    if rows.is_empty() {
+        c = c.child(col().w_full().child(group_head("working", "Working", 0, t)).child(empty_line("progress", "Nothing is being worked on", t)));
     }
-    let visible: Vec<&Value> = if key == "done" {
-        done_slice(cards, s.board.show_all_done)
-    } else {
-        cards.to_vec()
-    };
-    let mut content = col()
-        .key(format!("board-content-{key}"))
-        .w_full()
-        .gap(if key == "done" { 2.0 } else { 6.0 })
-        .justify_start();
-    if cards.is_empty() {
-        content = content.child(empty_line(key, label, t));
-    } else {
-        for v in &visible {
-            content = content.child(if key == "done" { done_row(s, t, v) } else { card(s, t, v) });
-        }
-    }
-    if key == "done" && !s.board.show_all_done && cards.len() > DONE_PAGE {
-        let show = el()
-            .key("board-show-all")
-            .w_full()
-            .h(28.0)
-            .px(10.0)
-            .radius(6.0)
-            .role("button")
-            .label("Show all tickets")
-            .hover_fill(t.hover)
-            .child(text("Show all").font(BASE_MED).color(t.secondary))
+    column("progress", 1.35, c, t)
+}
+
+fn done_column(s: &State, t: &Tokens, rows: &[&Value]) -> El {
+    let mut c = col().child(group_head("done", "Done", rows.len(), t));
+    if rows.is_empty() { c = c.child(empty_line("done", "Nothing is done yet", t)); }
+    c = c.children(done_slice(rows, s.board.show_all_done).into_iter().map(|v| line(s, t, v, true)));
+    if !s.board.show_all_done && rows.len() > DONE_PAGE {
+        c = c.child(row().key("board-show-all").h(34.0).center_y().role("button").label("Show all done tickets")
+            .child(text(format!("Show all {}", rows.len())).font(META).color(t.muted).group_color(t.text))
+            .hover_group()
             .on_press(|s: &mut State, tx: &mut Tx| {
                 toggle_show_all(s);
                 tx.focus("board-list", tx.by_keys());
-            });
-        content = content.child(show);
+            }));
     }
-    column_shell(key, label, cards.len(), 1.0, content, t)
+    column("done", 0.9, c, t)
 }
 
 fn new_ticket_button(key: &str, t: &Tokens) -> El {
-    el()
-        .key(key.to_owned())
-        .h(30.0)
-        .px(12.0)
-        .w_fit()
-        .center()
-        .radius(8.0)
-        .role("button")
-        .label("New ticket")
-        .fill(t.panel)
-        .border(1.0, t.border)
-        .hover_fill(t.raised)
-        .child(text("New ticket").font(BASE).color(t.text))
+    row().key(key.to_owned()).h(32.0).px(10.0).mr(-10.0).gap(7.0).center_y().radius(m::RADIUS_CONTROL)
+        .role("button").label("New ticket").hover_fill(t.hover)
+        .child(rune::icon(&ic::PLUS, 16.0).color(t.secondary))
+        .child(text("New ticket").font(BASE).color(t.secondary))
         .on_press(|s: &mut State, tx: &mut Tx| crate::ticket_new::open(s, tx))
+}
+
+/// The page title's switch: this project's tickets or every project's.
+fn scope_switch(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
+    let project = s.project.as_ref().and_then(|p| s.model.projects.get(p)).map(|p| p.name.clone());
+    let here = project.unwrap_or_else(|| "No project".to_owned());
+    let name = if s.board.all { "All projects".to_owned() } else { here.clone() };
+    let trigger = row().key("board-scope").h(32.0).px(8.0).gap(5.0).center_y().radius(m::RADIUS_CONTROL).hover_fill(t.hover)
+        .role("button").label(format!("Tickets of {name}. Choose which tickets to show"))
+        .child(text(name).font(BASE).color(t.secondary).truncate().max_w(280.0))
+        .child(rune::icon(&ic::CHEVRON_DOWN, 13.0).color(t.muted))
+        .on_press(|s: &mut State, tx: &mut Tx| { s.board.scope_open = !s.board.scope_open; s.model.bump(); tx.instant(); });
+    let mut list = col().w_full().gap(1.0).padding(4.0);
+    for (all, label, key) in [(false, here, "board-scope-project"), (true, "All projects".to_owned(), "board-scope-all")] {
+        let on = s.board.all == all;
+        list = list.child(row().key(key).w_full().h(30.0).px(10.0).gap(8.0).center_y().radius(m::RADIUS_SMALL).hover_fill(t.hover)
+            .role("button").label(label.clone())
+            .child(text(label).font(if on { BASE_MED } else { BASE }).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
+            .children(on.then(|| text("✓").font(META).color(t.secondary)))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.board.scope_open = false;
+                set_all(s, all);
+                s.model.bump();
+                tx.focus("board-list", tx.by_keys());
+            }));
+    }
+    rune_kit::Popover::new("board-scope-menu").trigger(trigger).open(s.board.scope_open)
+        .placement(rune_kit::Placement::BottomStart).gutter(4.0).padding(0.0).width(220.0).label("Show tickets of")
+        .on_close(|s: &mut State| s.board.scope_open = false)
+        .child(list).build(k, layer)
 }
 
 /// The Board centre view.
 pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>) -> El {
-    let mut switch = row()
-        .key("board-scope")
-        .h(30.0)
-        .shrink()
-        .padding(2.0)
-        .gap(2.0)
-        .radius(8.0)
-        .fill(t.panel)
-        .border(1.0, t.border);
-    for (all, label, key) in [
-        (false, "This project", "board-scope-project"),
-        (true, "All projects", "board-scope-all"),
-    ] {
-        let on = s.board.all == all;
-        let mut b = el()
-            .key(key)
-            .h(26.0)
-            .px(10.0)
-            .radius(6.0)
-            .center()
-            .role("button")
-            .label(label.to_owned())
-            .child(
-                text(label)
-                    .font(BASE_MED)
-                    .color(if on { t.text } else { t.secondary }),
-            )
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                set_all(s, all);
-                tx.focus("board-list", tx.by_keys());
-            });
-        b = if on {
-            b.fill(t.row_selected)
-        } else {
-            b.hover_fill(t.hover)
-        };
-        switch = switch.child(b);
-    }
-    let board_empty = s.board.list.as_deref().is_some_and(|list| {
-        let cols = columns(list, s.board.all, s.project.as_deref());
-        cols.todo.is_empty() && cols.progress.is_empty() && cols.done.is_empty()
-    });
-    let mut header = row()
-        .key("board-header")
-        .w_full()
-        .px(30.0)
-        .pt(14.0)
-        .pb(10.0)
-        .center_y()
-        .gap(12.0)
-        .child(
-            text("Board")
-                .font(PAGE_TITLE)
-                .color(t.text)
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0),
-        );
-    if !board_empty {
-        header = header.child(new_ticket_button("board-new-ticket", t));
-    }
-    header = header.child(switch);
+    let beside = s.board.panel.open && w - crate::board_panel::PANEL_W >= 720.0;
+    let edge = if beside || w < 1000.0 { 28.0 } else { 40.0 };
+    let note = |key: &str, words: String| el().w_full().grow(1.0).center()
+        .child(text(words).font(BASE).color(t.muted).wrap().max_w(440.0).key(key.to_owned()));
     let mut body = col().w_full().grow(1.0).shrink().min_h(0.0).justify_start();
+    let mut can_add = true;
     if s.board.unavailable {
-        body = body.center().child(
-            text("Tickets are not available on this Core.")
-                .font(BASE)
-                .color(t.muted)
-                .key("board-unavailable"),
-        );
+        can_add = false;
+        body = body.child(note("board-unavailable", "Tickets are not available on this Core.".into()));
     } else if let Some(e) = &s.board.error {
-        body = body.center().child(
-            text(format!("Couldn't load tickets: {e}"))
-                .font(BASE)
-                .color(t.muted)
-                .wrap()
-                .key("board-error"),
-        );
+        body = body.child(note("board-error", format!("Couldn't load tickets: {e}")));
     } else if let Some(list) = s.board.list.as_deref() {
-        let cols = columns(list, s.board.all, s.project.as_deref());
-        if cols.todo.is_empty() && cols.progress.is_empty() && cols.done.is_empty() {
-            body = body.center().child(
-                col()
-                    .key("board-empty")
-                    .gap(14.0)
-                    .items_center()
-                    .child(
-                        text(EMPTY_BOARD_TEXT)
-                            .font(BASE)
-                            .color(t.secondary)
-                            .wrap()
-                            .max_w(440.0)
-                            .key("board-empty-text"),
-                    )
-                    .child(new_ticket_button("board-new-ticket", t)),
-            );
+        let c = columns(list, s.board.all, s.project.as_deref());
+        if c.todo.is_empty() && c.progress.is_empty() && c.done.is_empty() {
+            can_add = false;
+            body = body.child(el().w_full().grow(1.0).center().child(col().key("board-empty").gap(14.0).items_center()
+                .child(text(EMPTY_BOARD_TEXT).font(BASE).color(t.secondary).wrap().max_w(440.0).key("board-empty-text"))
+                .child(new_ticket_button("board-new-ticket", t))));
         } else {
-            let mut cols_row = row()
-                .key("board-columns")
-                .w_full()
-                .grow(1.0)
-                .shrink()
-                .min_h(0.0)
-                .gap(12.0)
-                .px(20.0)
-                .pb(16.0)
-                .items_stretch()
-                .child(column("todo", "To do", &cols.todo, s, t))
-                .child(column("progress", "In progress", &cols.progress, s, t))
-                .child(column("done", "Done", &cols.done, s, t));
-            if s.board.panel.open {
-                let side_by_side = w - crate::board_panel::PANEL_W >= 720.0;
-                let panel = crate::board_panel::view(s, k, t, h, layer);
-                if side_by_side {
-                    body = body.child(
-                        row()
-                            .key("board-body")
-                            .w_full()
-                            .grow(1.0)
-                            .shrink()
-                            .min_h(0.0)
-                            .items_stretch()
-                            .child(cols_row.grow(1.0).shrink().min_w(0.0))
-                            .child(panel),
-                    );
-                } else {
-                    let x = (w - crate::board_panel::PANEL_W).max(0.0);
-                    body = body.child(
-                        row()
-                            .key("board-body")
-                            .w_full()
-                            .grow(1.0)
-                            .shrink()
-                            .min_h(0.0)
-                            .items_stretch()
-                            .child(cols_row)
-                            .child(
-                                panel
-                                    .absolute(x, 0.0)
-                                    .shadow(10.0, 28.0, rune::Color::BLACK.alpha(0.28))
-                                    .paint_order(1),
-                            ),
-                    );
-                }
-            } else {
-                body = body.child(cols_row);
-            }
+            body = body.child(row().key("board-columns").w_full().grow(1.0).shrink().min_h(0.0)
+                .gap(if beside || w < 1000.0 { 28.0 } else { 44.0 }).px(edge).items_stretch()
+                .child(todo_column(s, t, &c.todo))
+                .child(progress_column(s, k, t, &c.progress))
+                .child(done_column(s, t, &c.done)));
         }
     } else {
-        body = body.center().child(
-            text("Loading tickets…")
-                .font(BASE)
-                .color(t.muted)
-                .key("board-loading"),
-        );
+        body = body.child(note("board-loading", "Loading tickets…".into()));
+    }
+    let header = row().key("board-header").w_full().h(60.0).px(edge).gap(6.0).center_y()
+        .child(text("Board").font(PAGE_TITLE).color(t.text))
+        .child(scope_switch(s, k, t, layer))
+        .child(el().grow(1.0))
+        .children(can_add.then(|| new_ticket_button("board-new-ticket", t)));
+    let main = col().key("board-main").grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).justify_start().child(header)
+        .child(body.key("board-list").focusable(true).no_focus_ring()
+            .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| key(s, ev, tx)));
+    let mut page = row().key("board-page").grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).items_stretch().fill(t.canvas).child(main);
+    if s.board.panel.open {
+        let panel = crate::board_panel::view(s, k, t, h, layer);
+        page = page.child(if beside { panel } else {
+            panel.absolute((w - crate::board_panel::PANEL_W).max(0.0), 0.0)
+                .shadow(10.0, 28.0, rune::Color::BLACK.alpha(0.28)).paint_order(1)
+        });
     }
     crate::board_panel::dialog(s, k, t, layer);
-    col()
-        .key("board-page")
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .h_full()
-        .min_h(0.0)
-        .justify_start()
-        .fill(t.canvas)
-        .child(header)
-        .child(
-            body.key("board-list")
-                .grow(1.0)
-                .min_h(0.0)
-                .focusable(true)
-                .no_focus_ring()
-                .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| key(s, ev, tx)),
-        )
+    page
 }
 
-/// The rail's Board entry, with a count of tickets that need the user in the attention colour.
-pub fn rail_button(s: &State, t: &Tokens, on: bool) -> El {
-    let count = s.board.needs_count;
-    let label = if count > 0 {
-        format!("Board, {count} need you")
-    } else {
-        "Board".to_owned()
-    };
-    el().key("Board")
-        .w_full()
-        .h(36.0)
-        .center()
-        .fill(if on {
-            t.row_selected
-        } else {
-            rune::Color::TRANSPARENT
-        })
-        .hover_fill(t.hover)
-        .role("button")
-        .label(label.clone())
-        .help(label)
-        .press_scale(0.97)
-        .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-        .child(
-            row()
-                .gap(3.0)
-                .center_y()
-                .child(rune::icon(&ic::LAYERS, 16.0).color(if on { t.text } else { t.muted }))
-                .children((count > 0).then(|| {
-                    text(if count > 9 {
-                        "*".to_owned()
-                    } else {
-                        count.to_string()
-                    })
-                    .font(
-                        rune::TextStyle::new(10.0, 400.0)
-                            .lh(12.0)
-                            .mono()
-                            .features("'tnum' 1"),
-                    )
-                    .color(t.violet)
-                })),
-        )
-        .on_press(|s: &mut State, tx: &mut Tx| crate::commands::run(s, "board.open", tx))
+/// What the rail's Board button is called; its tooltip tells how many tickets wait.
+pub(crate) fn rail_label(s: &State) -> String {
+    match s.board.needs_count {
+        0 => "Board".to_owned(),
+        1 => "Board, 1 ticket needs you".to_owned(),
+        n => format!("Board, {n} tickets need you"),
+    }
 }
 
 #[cfg(test)]
@@ -1054,7 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn done_shows_the_latest_twenty_until_show_all() {
+    fn done_shows_the_latest_few_until_show_all() {
         let f = fixture();
         let mut list = f["tickets"].as_array().unwrap().clone();
         for i in 0..25 {
@@ -1067,11 +794,11 @@ mod tests {
             }));
         }
         let c = columns(&list, true, None);
-        assert!(c.done.len() > 20);
+        assert!(c.done.len() > DONE_PAGE);
         let limited = done_slice(&c.done, false);
-        assert_eq!(limited.len(), 20);
+        assert_eq!(limited.len(), DONE_PAGE);
         assert_eq!(limited[0]["id"], "GEN-124");
-        assert_eq!(limited[19]["id"], "GEN-105");
+        assert_eq!(limited[4]["id"], "GEN-120");
         assert_eq!(done_slice(&c.done, true).len(), c.done.len());
     }
 
@@ -1102,13 +829,14 @@ mod tests {
         let elements = rt.elements();
         assert!(
             elements.iter().any(|e| e.text.as_deref() == Some("24")),
-            "Done's count is all 24 tickets, not the visible 20"
+            "Done's count is all 24 tickets, not the visible few"
         );
         let cards: Vec<_> = elements
             .iter()
             .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("board-card-")))
             .collect();
-        assert_eq!(cards.len(), 20, "Done shows the latest 20 rows");
+        assert_eq!(cards.len(), DONE_PAGE, "Done shows the latest rows");
+        assert!(elements.iter().any(|e| e.text.as_deref() == Some("Show all 24")));
         let show = elements
             .iter()
             .find(|e| e.key.as_deref() == Some("board-show-all"))
