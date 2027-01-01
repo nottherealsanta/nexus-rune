@@ -102,6 +102,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     crate::btw::dialog(s, k, t, &mut layer);
     crate::row_menu::view(s, t, (w, bottom), &mut layer);
     project_sheet(s, t, dark, bottom, &mut layer);
+    crate::phone_board::overlays(s, k, t, dark, if keyboard > 0.0 { keyboard } else { bottom }, h, &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
     crate::alerts::blocking(s, k, t, &mut layer);
     rune_kit::root(base, layer)
@@ -116,6 +117,11 @@ fn page_layer(s: &State, route: &Route, keyboard: f32, shell: &Shell) -> El {
     let (page, body) = match route {
         Route::Root(page @ Page::Manager) => (*page, manager_page(s, t, dark, top, (w, h))),
         Route::Root(page @ Page::Settings) => (*page, settings_page(s, t, top, None)),
+        Route::Root(page @ Page::Board) => (*page, crate::phone_board::board_page(s, k, t, top, w)),
+        Route::Ticket(_) => {
+            let home = if keyboard > 0.0 { 0.0 } else { bottom };
+            (Page::Conversation, crate::phone_board::ticket_page(s, k, t, dark, top, home, (w, h)))
+        }
         Route::Root(_) => (Page::Sessions, sessions_page(s, k, t, top, w)),
         Route::Settings(id) => (Page::Settings, settings_page(s, t, top, Some(id))),
         Route::Files { dir, path } => (Page::Conversation, files_page(s, k, t, top, bottom, dir, path.as_deref())),
@@ -135,10 +141,10 @@ fn page_layer(s: &State, route: &Route, keyboard: f32, shell: &Shell) -> El {
         }
     };
     // A conversation's composer surface reaches the screen's edge, so it takes the home inset itself.
-    let inset = if keyboard > 0.0 { keyboard } else if matches!(route, Route::Conversation(_)) { 0.0 } else { phone::shell_bottom_inset(page, keyboard, bottom) };
+    let inset = if keyboard > 0.0 { keyboard } else if matches!(route, Route::Conversation(_) | Route::Ticket(_)) { 0.0 } else { phone::shell_bottom_inset(page, keyboard, bottom) };
     let mut layer = col().w_full().h_full().fill(style::page(t, dark)).pb(inset).child(body.grow(1.0).min_h(0.0).w_full());
     if let Some(line) = update { layer = layer.child(line); }
-    if phone::tab_bar_visible(page) && keyboard <= 0.0 { layer = layer.child(tab_bar(s, t, bottom, page)); }
+    if phone::tab_bar_visible(page) && keyboard <= 0.0 { layer = layer.child(tab_bar(s, t, bottom, page, w)); }
     layer
 }
 
@@ -148,19 +154,33 @@ fn tone_color(t: &Tokens, tone: Tone) -> rune::Color {
 
 // -------------------------------------------------------------------------------------------- tab bar
 
-fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32, shown: Page) -> El {
+fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32, shown: Page, w: f32) -> El {
     let waiting = phone::waiting_count(s);
+    let board_waiting = s.board.needs_count;
     let manager_dot = s.phone.page != Page::Manager
         && (s.manager_ui.card.is_some() || !s.phone.manager.card.is_empty() || s.phone.manager.consent.is_some());
+    // Narrow phones with larger text shrink the tab words just enough to keep four tabs on one line.
+    let k = crate::phone_device::text_scale();
+    let size = (14.0 * k).min(((w - 2.0 * style::EDGE) / 17.5).max(11.0));
+    let font = TextStyle::new(size, 500.0).lh(size * 1.35);
     let mut bar = row().key("tabs").w_full().px(style::EDGE).pb((safe_bottom - 8.0).max(0.0)).fill(t.canvas)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border);
     for (page, label) in phone::TABS {
         let on = shown == page;
-        let badge = match page { Page::Sessions if waiting > 0 => Some("badge"), Page::Manager if manager_dot => Some("manager-dot"), _ => None };
-        let name = if page == Page::Sessions && waiting > 0 { format!("{label}, {waiting} waiting on you") } else { label.to_owned() };
-        let mut tab = row().key(label.to_owned()).grow(1.0).flex_basis(0.0).min_h(50.0).gap(7.0).center_y().justify_center()
+        let badge = match page {
+            Page::Sessions if waiting > 0 => Some("badge"),
+            Page::Board if board_waiting > 0 => Some("board-badge"),
+            Page::Manager if manager_dot => Some("manager-dot"),
+            _ => None,
+        };
+        let name = match page {
+            Page::Sessions if waiting > 0 => format!("{label}, {waiting} waiting on you"),
+            Page::Board if board_waiting > 0 => format!("{label}, {board_waiting} ticket{} need you", if board_waiting == 1 { "" } else { "s" }),
+            _ => label.to_owned(),
+        };
+        let mut tab = row().key(label.to_owned()).grow(1.0).flex_basis(0.0).min_w(0.0).min_h(50.0).gap(4.0).center_y().justify_center()
             .role("tab").label(name).focus_selected(on).press_fill(style::pressed(t, t.canvas))
-            .child(text(label).font(style::list(500.0)).color(if on { t.text } else { t.muted }));
+            .child(text(label).font(font).color(if on { t.text } else { t.muted }).shrink().min_w(0.0));
         if let Some(key) = badge { tab = tab.child(el().key(key).child(parts::diamond(t, 7.0))); }
         // The selected tab's rule lies on the bar's hairline.
         if on { tab = tab.child(el().pin(Some(0.0), Some(-1.0), Some(0.0), None).h(2.0).fill(t.accent)); }
@@ -172,7 +192,7 @@ fn tab_bar(s: &State, t: &Tokens, safe_bottom: f32, shown: Page) -> El {
 // ------------------------------------------------------------------------------------------- sessions
 
 /// The current connection banner, while Core cannot be reached: its own words and actions, in place.
-fn lost_block(s: &State, t: &Tokens) -> Option<El> {
+pub(crate) fn lost_block(s: &State, t: &Tokens) -> Option<El> {
     let banner = crate::alerts::banners(s).into_iter().find(|b| b.key == "conn" && !b.loading)?;
     let color = banner.level.color(t);
     let mut actions = row().w_full().pl(style::TEXT).pr(style::RIGHT).pt(12.0).gap(8.0);
@@ -204,6 +224,8 @@ fn project_sheet(s: &State, t: &Tokens, dark: bool, inset: f32, layer: &mut Vec<
                 if !general { s.phone.all_projects = all; }
                 if let Some(p) = &pid { s.project = Some(p.clone()); }
                 s.phone.project_menu = false;
+                if s.phone.page == Page::Board { crate::board::load(s); }
+                s.model.bump();
             }));
     };
     opt("general".into(), "General".into(), s.general, false, true, None);
@@ -213,7 +235,7 @@ fn project_sheet(s: &State, t: &Tokens, dark: bool, inset: f32, layer: &mut Vec<
     }
     let card = col().key("project-menu").w_full().corners([style::SHEET, style::SHEET, 0.0, 0.0]).fill(t.raised).pb(crate::row_menu::sheet_bottom(inset))
         .child(parts::grabber(t))
-        .child(text("Show sessions from").font(style::small(500.0)).color(t.muted).pl(style::EDGE).pr(style::RIGHT).py(6.0))
+        .child(text(if s.phone.page == Page::Board { "Show tickets from" } else { "Show sessions from" }).font(style::small(500.0)).color(t.muted).pl(style::EDGE).pr(style::RIGHT).py(6.0))
         .child(col().key("project-list").w_full().max_h(48.0 * 8.5).scroll(ScrollSpec::default())
             .on_scroll_offset_state(|s: &mut State, pos, tx: &mut Tx| crate::phone_sheet::list_scrolled(s, pos.offset[1], tx))
             .child(list));
@@ -1299,20 +1321,41 @@ fn new_session_rows(s: &State, t: &Tokens) -> El {
 /// The newest failure among the live notices, on one line. The phone draws no toasts, so this is where their
 /// failures show, and whatever is not plainly good news; they expire and replace each other as the desktop's
 /// do, and a tap dismisses.
-fn failure_line(s: &State, t: &Tokens) -> Option<El> {
+fn failure_row(key: &'static str, words: String, ink: rune::Color, error: bool, t: &Tokens) -> El {
+    let line = style::meta(500.0);
+    let glyphs = if error { glyph(&ic::X, 18.0, ink) } else { glyph(&ic::WARNING, 18.0, ink) };
+    row().key(key).w_full().min_h(TARGET).pl(style::TEXT).pr(style::RIGHT).py(12.0).center_y()
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.border).press_fill(t.panel)
+        .role("status").label(words.clone()).preserve_focus_on_press(true)
+        .child(text(words).font(line).color(ink).wrap().max_lines(3).grow(1.0).shrink().min_w(0.0))
+        .child(el().absolute(LEAD - 9.0, 12.0 + (line.line_height - 18.0) / 2.0).child(glyphs))
+}
+
+pub(crate) fn failure_line(s: &State, t: &Tokens) -> Option<El> {
+    if s.phone.page == Page::Board && s.board.panel.open {
+        let board = if let Some(e) = &s.board.panel.action_error { Some((e.clone(), true)) }
+            else if let Some(e) = &s.board.panel.comment_error { Some((e.clone(), true)) }
+            else if s.board.panel.changed { Some(("This ticket changed. Review it and try again.".into(), false)) }
+            else if let Some(e) = &s.board.panel.error { Some((format!("Couldn't load this ticket: {e}"), true)) }
+            else { None };
+        if let Some((words, error)) = board {
+            let ink = if error { t.error } else { t.warning };
+            return Some(failure_row("failure", words, ink, error, t).on_press(|s: &mut State| {
+                s.board.panel.action_error = None;
+                s.board.panel.comment_error = None;
+                s.board.panel.changed = false;
+                s.board.panel.error = None;
+                s.model.bump();
+            }));
+        }
+    }
     let failed = |x: &&Toast| matches!(x.level, Level::Error | Level::Warning) || x.doubtful
         || x.text.starts_with("Delivery unknown:") || x.text.starts_with("Couldn't confirm");
     let toast = s.alerts.toasts.iter().filter(failed).max_by(|a, b| a.born.total_cmp(&b.born))?;
-    let level = if toast.level == Level::Error { Level::Error } else { Level::Warning };
+    let error = toast.level == Level::Error;
+    let ink = if error { t.error } else { t.warning };
     let id = toast.id;
-    let ink = level.color(t);
-    let line = style::meta(500.0);
-    let glyphs = if level == Level::Error { glyph(&ic::X, 18.0, ink) } else { glyph(&ic::WARNING, 18.0, ink) };
-    Some(row().key("failure").w_full().min_h(TARGET).pl(style::TEXT).pr(style::RIGHT).py(12.0).center_y()
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.border).press_fill(t.panel)
-        .role("status").label(toast.text.clone()).preserve_focus_on_press(true)
-        .child(text(toast.text.clone()).font(line).color(ink).wrap().max_lines(3).grow(1.0).shrink().min_w(0.0))
-        .child(el().absolute(LEAD - 9.0, 12.0 + (line.line_height - 18.0) / 2.0).child(glyphs))
+    Some(failure_row("failure", toast.text.clone(), ink, error, t)
         .on_press(move |s: &mut State| s.alerts.dismiss(id)))
 }
 

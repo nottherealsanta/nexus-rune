@@ -135,15 +135,25 @@ pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
 /// the current scope hides it.
 fn finish_create(s: &mut State, id: &str, project_id: Option<&str>) {
     s.ticket_new = TicketNew::default();
-    s.centre = Centre::Board;
+    if s.is_phone() {
+        crate::board_panel::close(s);
+        s.phone.page = crate::phone::Page::Board;
+        let hidden = if s.general { project_id.is_some() } else if s.phone.all_projects { false } else { s.project.as_deref() != project_id };
+        if hidden {
+            s.general = false;
+            s.phone.all_projects = true;
+        }
+    } else {
+        s.centre = Centre::Board;
+        if !s.board.all && s.project.as_deref() != project_id {
+            s.board.all = true;
+            s.board.list = None;
+            s.board.unavailable = false;
+            s.board.error = None;
+        }
+    }
     s.board.selected = Some(id.to_owned());
     s.board.show_all_done = false;
-    if !s.board.all && s.project.as_deref() != project_id {
-        s.board.all = true;
-        s.board.list = None;
-        s.board.unavailable = false;
-        s.board.error = None;
-    }
     s.model.bump();
     crate::board::load(s);
     crate::board::load_rail(s);
@@ -366,10 +376,11 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     project_select(s, &choices, &current).build_overlay(k, layer);
 }
 
-/// `ticket.new`: open the New ticket dialog from any desktop/web view; never on phone.
+/// `ticket.new`: open the New ticket dialog from any desktop/web view, or the phone's sheet.
 pub fn command(s: &mut State, tx: &mut Tx) {
     if s.is_phone() {
-        return;
+        crate::phone::goto(s, crate::phone::Page::Board);
+        s.phone.sheet.reset();
     }
     open(s, tx);
 }

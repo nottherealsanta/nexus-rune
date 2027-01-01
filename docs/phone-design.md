@@ -34,10 +34,13 @@ column of times in Sessions · radius 6 for buttons and code, 10 for the top of 
 
 ## Parts
 
-- **Root bar**: 52 high under the inset, fixed, line below. Sessions' title is the project switcher (it opens a sheet);
-  the others are the page's name. Nothing in it depends on the scroll, so scrolling rebuilds nothing.
+- **Root bar**: 52 high under the inset, fixed, line below. Sessions' and Board's title is the project switcher (it
+  opens a sheet); the others are the page's name. Board also has `+` for New ticket. Nothing in it depends on the
+  scroll, so scrolling rebuilds nothing.
 - **Pushed bar**: 52 high. Back, one-line title, a small mono line (`project State time`), actions.
-- **Tab bar**: words only; the current one has a 2 px accent line on the bar's edge; a diamond beside a word: waiting.
+- **Tab bar**: four tabs: Sessions, Board, Manager, Settings; the current one has a 2 px accent line on the bar's
+  edge; a diamond beside a word: waiting (Board's amber diamond counts tickets that need the user). The words shrink
+  slightly on a narrow screen with larger text rather than wrap or clip.
 - **Section head**: small mono title at the left, count at the right.
 - **Session row**: time · title · project, one line, 44 high. Running, waiting, failed, branched and sub-agent sessions
   put the title on up to two lines and their facts under it, with a mark at the right (running dots, amber diamond).
@@ -58,6 +61,32 @@ column of times in Sessions · radius 6 for buttons and code, 10 for the top of 
 - **Manager's dots**: a band under the bar, pitch 8, lit inside the state's envelope and scaled by live audio levels.
   Grey idle, blue listening, violet speaking, green working. With a transcript it shows only while a call is on.
 - **Failure line**: above the composer or tab bar. It shows errors, warnings and any notice that is not plainly good news.
+
+## Board
+
+The Board tab lists tickets as one scrolling page, not columns. The empty board is one sentence on what a ticket is
+for and a New ticket button.
+
+- **Sections**: Needs you, Working, To do, Done (latest five, then `Show all`). Each section head has its count; an
+  empty section is left out.
+- **Ticket row**: title on up to two lines, then small mono facts `id · project · done/total done` (the project only
+  under All projects) and `Running` while the session is busy. A needs-you row has the amber request rule, the kind
+  in words (Decision, Review, Blocked, In session), the question on up to three lines and the waited time at the
+  right; 8 px below it separates its rule from the next row.
+- **Ticket page**: pushed bar (back, one-line title, `id · project · In progress`, menu), then the desktop panel's
+  content in ruled sections in the same order: title and Running, the question and its pictures, Now, Done when, Goal,
+  Decisions, Log with the comment box, Sessions, Workspace, More. Paths in Workspace are text only.
+- **Answer area**: fixed at the bottom above the safe area (and moved above the keyboard like the composer): a line
+  on top, then the controls for the ticket's state. Options are full-width rows at least 44 high in a well that
+  scrolls in place (at most 27% of the screen high), then a text box and the primary button: Send answer, Accept and
+  Send back, Start, Continue or Open session. Errors and the changed notice show on the phone failure line above it.
+- **Ticket menu**: Move to To do, Move to Done, Delete… in a sheet from the bar's `…`. Delete asks first.
+- **Viewer and session**: tapping a picture opens the phone image viewer; Open session opens the conversation and
+  Back returns to the ticket.
+- **New ticket sheet**: Title, What should be done?, Project (a chooser sheet), Work in a new worktree, Create and
+  Create and start.
+- **Rows and scroll**: the list builds only the rows in view (virtual rows with overscan, at most 12 mounted), so two
+  hundred tickets scroll; returning to the tab keeps the scroll position.
 
 ## Sizes and motion
 

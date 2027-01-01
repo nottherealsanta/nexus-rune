@@ -91,6 +91,7 @@ pub mod panes;
 #[cfg(target_arch = "wasm32")]
 mod paste_web;
 pub mod phone;
+pub mod phone_board;
 pub mod phone_connect;
 pub mod phone_device;
 pub mod phone_parts;
