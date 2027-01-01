@@ -60,6 +60,81 @@ pub struct Toast {
 pub const CORE_UPDATE_TITLE: &str = "Nexus Core update ready";
 pub const CORE_UPDATE_BODY: &str = "Nexus Core is running older code than is on disk. Restart Core to load it; running turns are interrupted and are not resumed automatically.";
 pub const CORE_UPDATE_ACTION: &str = "Restart Core";
+pub const APP_UPDATE_TITLE: &str = "New Rune build ready";
+pub const APP_UPDATE_BODY: &str = "This window runs an older build of Rune than is on disk. Quit and reopen Rune to use the new one. Core and running sessions continue.";
+const APP_STALE: &str = "app-stale";
+
+#[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ExeStamp {
+    modified: std::time::SystemTime,
+    size: u64,
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+fn exe_stamp(path: &std::path::Path) -> Option<ExeStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    Some(ExeStamp { modified, size: meta.len() })
+}
+
+/// The executable on disk changed from the one this window started from (desktop native only).
+#[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+#[derive(Debug)]
+struct AppStale {
+    path: Option<std::path::PathBuf>,
+    base: Option<ExeStamp>,
+    pending: Option<ExeStamp>,
+    confirmed: Option<ExeStamp>,
+    dismissed: Option<ExeStamp>,
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+impl AppStale {
+    fn new() -> Self {
+        let path = std::env::current_exe().ok().map(|p| std::fs::canonicalize(&p).unwrap_or(p));
+        Self::at(path)
+    }
+
+    fn at(path: Option<std::path::PathBuf>) -> Self {
+        let base = path.as_deref().and_then(exe_stamp);
+        Self { path, base, pending: None, confirmed: None, dismissed: None }
+    }
+
+    fn check(&mut self) {
+        let seen = self.path.as_deref().and_then(exe_stamp);
+        self.observe(seen);
+    }
+
+    fn observe(&mut self, seen: Option<ExeStamp>) {
+        let Some(base) = self.base else { return };
+        let Some(seen) = seen else {
+            self.pending = None;
+            self.confirmed = None;
+            return;
+        };
+        if seen == base {
+            self.pending = None;
+            self.confirmed = None;
+            return;
+        }
+        if self.pending == Some(seen) {
+            self.confirmed = Some(seen);
+        } else {
+            self.pending = Some(seen);
+        }
+    }
+
+    fn stale(&self) -> bool {
+        self.confirmed.is_some_and(|stamp| self.dismissed != Some(stamp))
+    }
+
+    fn dismiss(&mut self) {
+        if let Some(stamp) = self.confirmed {
+            self.dismissed = Some(stamp);
+        }
+    }
+}
 
 /// A banner: connection state, API compatibility, a resync, stale Core code, or other waits.
 #[derive(Clone, Debug)]
@@ -108,6 +183,8 @@ pub struct Alerts {
     pub dismissed: HashSet<String>,
     /// Core's `/api/info` says the code on disk differs from the running daemon.
     pub stale: bool,
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+    app_stale: AppStale,
     pub pid: Option<i64>,
     pub compat: Compat,
     /// The last failure was because no daemon was found (not merely unreachable).
@@ -129,7 +206,10 @@ impl Default for Alerts {
     fn default() -> Self {
         Self {
             toasts: Vec::new(), history: Vec::new(), detail: None, dismissed: HashSet::new(),
-            stale: false, pid: None, compat: Compat::Unreported, no_daemon: false, auth_failed: false,
+            stale: false,
+            #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+            app_stale: AppStale::new(),
+            pid: None, compat: Compat::Unreported, no_daemon: false, auth_failed: false,
             state_banners: Vec::new(), disk: None, folders: None, update_ready: false, info_at: 0.0, next: 0,
         }
     }
@@ -220,6 +300,20 @@ impl Alerts {
             key: "b-resynced".into(), level: Level::Info, loading: false,
             text: "Resynced with Core".into(), sub: why.to_owned(), actions: Vec::new(), dismissible: true,
         });
+    }
+
+    pub fn hide_banner(&mut self, key: &str) {
+        #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+        if key == APP_STALE {
+            self.app_stale.dismiss();
+            return;
+        }
+        self.dismissed.insert(key.to_owned());
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+    fn app_stale_banner(&self, phone: bool) -> bool {
+        self.app_stale.stale() && !phone
     }
 }
 
@@ -335,6 +429,14 @@ pub fn banners(s: &State) -> Vec<Banner> {
             actions: vec![(CORE_UPDATE_ACTION, "app.restart_core", "banner-restart")], dismissible: false,
         });
     }
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+    if s.alerts.app_stale_banner(s.is_phone()) {
+        out.push(Banner {
+            key: APP_STALE.into(), level: Level::Warning, loading: false,
+            text: APP_UPDATE_TITLE.into(), sub: APP_UPDATE_BODY.into(),
+            actions: Vec::new(), dismissible: true,
+        });
+    }
     let others = waiting_elsewhere(s);
     if !others.is_empty() {
         out.push(Banner {
@@ -399,7 +501,7 @@ pub fn banner_view(s: &State, t: &Tokens) -> Option<El> {
         let key = b.key.clone();
         right = right.child(el().key("banner-hide").size(24.0, 24.0).center().radius(3.0).hover_fill(t.hover).role("button").label("Hide")
             .child(text("×").font(BASE).color(t.muted))
-            .on_press(move |s: &mut State| { s.alerts.dismissed.insert(key.clone()); }));
+            .on_press(move |s: &mut State| s.alerts.hide_banner(&key)));
     }
     let mut body = row().w_full().min_h(40.0).px(16.0).gap(10.0).center_y();
     if b.loading {
@@ -580,7 +682,7 @@ pub fn blocking(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 pub fn dismiss_top(s: &mut State) {
     if s.alerts.detail.take().is_some() { return; }
     if let Some(id) = s.alerts.toasts.first().map(|t| t.id) { s.alerts.dismiss(id); return; }
-    if let Some(b) = banners(s).first().filter(|b| b.dismissible) { s.alerts.dismissed.insert(b.key.clone()); }
+    if let Some(b) = banners(s).first().filter(|b| b.dismissible) { let key = b.key.clone(); s.alerts.hide_banner(&key); }
 }
 
 // ----------------------------------------------------------------------------------- status strip
@@ -721,8 +823,24 @@ pub fn poll_info(s: &mut State, force: bool) {
     // The connection handshake reads it first.
     if !force && (now - s.alerts.info_at < 10.0 || s.alerts.info_at == 0.0) { return; }
     s.alerts.info_at = now;
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+    poll_app_stale(s);
     crate::net::send(&s.handle, "GET", "/api/info", None, |s: &mut State, r, _| {
         if let Ok(info) = r { apply_info(s, &info); }
+    });
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+pub fn poll_app_stale(s: &mut State) {
+    let Some(path) = s.alerts.app_stale.path.clone() else { return };
+    let h = s.handle.clone();
+    std::thread::spawn(move || {
+        let seen = exe_stamp(&path);
+        h.update(move |s: &mut State, _| {
+            let before = s.alerts.app_stale.stale();
+            s.alerts.app_stale.observe(seen);
+            if before != s.alerts.app_stale.stale() { s.model.bump(); }
+        });
     });
 }
 
@@ -835,5 +953,92 @@ mod notice_tests {
         assert!(!unsent(&s), "a question only shown holds nothing");
         s.asks.drafts.get_mut("q").unwrap().picks[0].chosen = vec![0];
         assert!(unsent(&s));
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+    fn temp_exe(name: &str, content: &[u8]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("rune-app-stale-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+    fn state_with_stale(path: &std::path::Path) -> State {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.alerts.app_stale = AppStale::at(Some(path.to_owned()));
+        s
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+    #[test]
+    fn app_stale_unchanged_shows_no_banner() {
+        let path = temp_exe("unchanged", b"old");
+        let mut s = state_with_stale(&path);
+        s.alerts.app_stale.check();
+        s.alerts.app_stale.check();
+        assert!(!banners(&s).iter().any(|b| b.key == APP_STALE));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+    #[test]
+    fn app_stale_changed_once_is_not_confirmed() {
+        let path = temp_exe("once", b"old");
+        let mut s = state_with_stale(&path);
+        std::fs::write(&path, b"new-one").unwrap();
+        s.alerts.app_stale.check();
+        assert!(!banners(&s).iter().any(|b| b.key == APP_STALE));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+    #[test]
+    fn app_stale_changed_and_stable_shows_banner() {
+        let path = temp_exe("stable", b"old");
+        let mut s = state_with_stale(&path);
+        std::fs::write(&path, b"new-one").unwrap();
+        s.alerts.app_stale.check();
+        s.alerts.app_stale.check();
+        let list = banners(&s);
+        let b = list.iter().find(|b| b.key == APP_STALE).expect("app-stale banner");
+        assert_eq!(b.text, APP_UPDATE_TITLE);
+        assert_eq!(b.sub, APP_UPDATE_BODY);
+        assert!(b.actions.is_empty());
+        assert!(b.dismissible);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+    #[test]
+    fn app_stale_missing_file_shows_no_banner() {
+        let path = temp_exe("missing", b"old");
+        let mut s = state_with_stale(&path);
+        std::fs::remove_file(&path).unwrap();
+        s.alerts.app_stale.check();
+        s.alerts.app_stale.check();
+        assert!(!banners(&s).iter().any(|b| b.key == APP_STALE));
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "android"))))]
+    #[test]
+    fn app_stale_dismiss_hides_until_next_change() {
+        let path = temp_exe("dismiss", b"old");
+        let mut s = state_with_stale(&path);
+        std::fs::write(&path, b"new-one").unwrap();
+        s.alerts.app_stale.check();
+        s.alerts.app_stale.check();
+        assert!(banners(&s).iter().any(|b| b.key == APP_STALE));
+        s.alerts.hide_banner(APP_STALE);
+        assert!(!banners(&s).iter().any(|b| b.key == APP_STALE));
+        s.alerts.app_stale.check();
+        assert!(!banners(&s).iter().any(|b| b.key == APP_STALE));
+        std::fs::write(&path, b"new-two-longer").unwrap();
+        s.alerts.app_stale.check();
+        assert!(!banners(&s).iter().any(|b| b.key == APP_STALE), "waits for the second check");
+        s.alerts.app_stale.check();
+        assert!(banners(&s).iter().any(|b| b.key == APP_STALE), "shown again after another change");
+        let _ = std::fs::remove_file(path);
     }
 }

@@ -423,7 +423,10 @@ An identical notice (same level, session and normalized text) pushed while visib
 existing toast and history row and shows `×N`. Notices that carry an action or report a blocked state stay until
 dismissed; informational toasts expire. The header badge (`● N`) counts unread drawer entries; **Mark all read**
 marks them read and keeps the history. The Core update banner reads "Nexus Core update ready" with
-the same body and **Restart Core** action as the TUI.
+the same body and **Restart Core** action as the TUI. On desktop native builds, if the running executable on disk
+changes (modification time or size, confirmed on two `/api/info` poll ticks), a dismissible "New Rune build ready"
+banner says this window is an older build and asks the user to quit and reopen Rune; it has no restart action and
+reappears only after another change. Web, PWA, iOS and Android compile it out.
 
 ## Timeline navigation
 
