@@ -82,7 +82,8 @@ pub enum CompactionAction {
 #[derive(Clone, Debug)]
 pub enum Row {
     /// A user message. `turn` is its turn's fold key; `folded` carries the folded row's summary.
-    User { key: String, text: String, inline: Vec<InlineSegment>, images: Vec<ImagePart>, meta: String, turn: String, folded: Option<String> },
+    /// `chat` holds a parsed WhatsApp channel message; `text` remains the raw stored text.
+    User { key: String, text: String, inline: Vec<InlineSegment>, images: Vec<ImagePart>, meta: String, turn: String, folded: Option<String>, chat: Option<crate::whatsapp::Chat> },
     /// A locally sent message Core has not confirmed yet: drawn like a user row, dimmed, with `note`.
     Pending { key: String, text: String, inline: Vec<InlineSegment>, images: Vec<ImagePart>, note: String },
     Notice { key: String, text: String, subagent: Option<SubagentNotice> },
@@ -502,6 +503,7 @@ fn build_inner(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded
     let name = name_fn;
     let sid = v.session_id.as_str();
     let busy = model.busy(sid);
+    let chat_session = model.sessions.get(sid).is_some_and(|s| s.kind == "chat");
     let msgs = &v.messages;
     let mut results: HashMap<&str, (&str, bool, Option<&str>, &[ImagePart], Option<&Value>)> = HashMap::new();
     for m in msgs {
@@ -639,7 +641,7 @@ fn build_inner(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded
         match msg.role.as_str() {
             "user" => {
                 let (text, inline) = user_parts(msg);
-                if msg.delivery.as_deref() == Some("handoff") {
+                if !chat_session && msg.delivery.as_deref() == Some("handoff") {
                     // A continued session opens with its handoff summary inside the turn around it.
                     let (from, summary) = handoff_parts(&text);
                     let time = fmt::clock_with(msg.created, time_format);
@@ -651,7 +653,7 @@ fn build_inner(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded
                             ("limit", n["limit"].as_u64().unwrap_or(0).to_string()),
                         ]));
                     flat.push(Row::Handoff { key: msg.id.clone(), from, summary, time, origin, omitted });
-                } else if is_notice(&text) {
+                } else if !chat_session && is_notice(&text) {
                     if !hide {
                         if let Some(Part::Text { text, .. }) = msg.parts.iter().find(|p| matches!(p, Part::Text { .. })) {
                             let subagent = subagent_notice_of(model, msg, text);
@@ -678,7 +680,8 @@ fn build_inner(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded
                         format!("{} · {}", s.join(" · "), m.glyph)
                     }).unwrap_or_default());
                     let images = msg.parts.iter().filter_map(|p| match p { Part::Image { name, data_url, artifact, mime } => Some(ImagePart { name: name.clone(), data_url: data_url.clone(), artifact: artifact.clone(), mime: mime.clone() }), _ => None }).collect();
-                    flat.push(Row::User { key: msg.id.clone(), text, inline, images, meta: meta.join(" · "), turn, folded: summary });
+                    let chat = chat_session.then(|| crate::whatsapp::Chat { parsed: crate::whatsapp::parse(&text) });
+                    flat.push(Row::User { key: msg.id.clone(), text, inline, images, meta: meta.join(" · "), turn, folded: summary, chat });
                 }
             }
             "assistant" if !hide => {
@@ -743,7 +746,7 @@ fn build_inner(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded
             for (key, text, tone, _) in &meta.diags {
                 if emitted.insert(key.clone()) { flat.push(Row::Diag { key: key.clone(), text: text.clone(), tone: *tone }); }
             }
-            if !meta.running {
+            if !meta.running && !chat_session {
                 let (copy, copy_all) = copy_turn(&msgs[turn_start..=mi]);
                 flat.push(Row::Footer { key: format!("footer:{sid}:{turn_at}"), text: footer_text(meta, &fallback, time_format), details: turn_details(meta), copy, copy_all });
             }
@@ -1890,5 +1893,31 @@ mod run_started_tests {
         assert!(keys.iter().position(|k| k.contains("hnd_b")).unwrap() > keys.iter().position(|k| k.starts_with("m4")).unwrap(), "newer entry placed at 250: {keys:?}");
     }
 
+
+    #[test]
+    fn chat_messages_parse_or_keep_their_raw_text_and_skip_turn_footers() {
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "channels", "name": "Channels", "created": 1.0}],
+            "sessions": [{"id": "c", "project_id": "channels", "kind": "chat", "title": "Family", "status": "idle", "model": "mock/hello"}],
+            "running": [], "approvals": [], "questions": []
+        }));
+        m.select(Some("c".into()));
+        let good = "<whatsapp_message sender=\"Ravi\" role=\"owner\" time=\"2027-01-01 21:47\" answer=\"true\">\nthe text\n</whatsapp_message>";
+        let bad = "not a fenced WhatsApp message";
+        m.apply_history("c", &json!({"messages": [
+            {"id": "u1", "seq": 1, "role": "user", "created": 2.0, "parts": [{"type": "text", "text": good}]},
+            {"id": "u2", "seq": 2, "role": "user", "created": 3.0, "parts": [{"type": "text", "text": bad}]}
+        ], "turns": []}));
+        let rows = build(&m, m.view.as_ref().unwrap(), &|r| r.to_owned(), &HashSet::new(), "24h");
+        assert!(!rows.iter().any(|r| matches!(r, Row::Footer { .. })), "chat messages do not get prompt footers");
+        let Row::User { text, chat, .. } = &rows[0] else { panic!("{rows:?}") };
+        assert_eq!(text, good);
+        assert_eq!(chat.as_ref().and_then(|c| c.parsed.as_ref()).map(|p| p.text.as_str()), Some("the text"));
+        let Row::User { text, chat, .. } = &rows[1] else { panic!("{rows:?}") };
+        assert_eq!(text, bad);
+        assert!(chat.as_ref().is_some_and(|c| c.parsed.is_none()), "malformed text keeps its raw text");
+    }
 
 }

@@ -871,7 +871,8 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 .filter(|session| m.automation_run_listed(session, s.show_automation_runs)).collect();
             if roots.is_empty() { Vec::new() } else { vec![(s.project.as_deref().unwrap_or_default(), String::new(), roots)] }
         };
-        let empty = scoped.is_empty();
+        let chats: Vec<&crate::model::Session> = if general { m.chat_roots(s.show_archived) } else { Vec::new() };
+        let empty = scoped.is_empty() && chats.is_empty();
         let archive_toggle = |key: String| el().key(key).w(28.0).h(24.0).center().radius(5.0).role("button").label("Show archived").help("Show Archived")
             .fill(if s.show_archived { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
             .on_press(|s: &mut State| { s.show_archived = !s.show_archived; s.model.bump(); })
@@ -910,6 +911,14 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), None, k, t));
             }
         }
+        if !chats.is_empty() {
+            list = list.child(row().key("whatsapp-head").w_full().px(14.0).pt(12.0).pb(4.0).gap(6.0).center_y()
+                .child(text("WhatsApp").font(META).color(t.muted).truncate().grow(1.0))
+                .child(text(chats.len().to_string()).font(META).color(t.faint)));
+            for ses in chats {
+                list = list.child(chat_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), t));
+            }
+        }
         if !toggle_placed {
             list = list.child(row().key("archived-only").w_full().pt(10.0).px(14.0).pb(4.0).center_y().justify_end()
                 .child(archive_toggle("show-archived".into())));
@@ -933,9 +942,17 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                                 let projects: Vec<String> = if s.general { Vec::new() } else if s.phone.all_projects {
                                     s.model.ordered_projects().iter().map(|p| p.id.clone()).collect()
                                 } else { s.project.iter().cloned().collect() };
-                                let mut ids: Vec<String> = if s.general { s.model.manager_roots(s.show_archived) } else { projects.iter().flat_map(|p| s.model.roots_of(p, s.show_archived)).collect() }.into_iter()
-                                    .filter(|session| s.model.automation_run_listed(session, s.show_automation_runs))
-                                    .map(|session| session.id.clone()).collect();
+                                let mut ids: Vec<String> = if s.general {
+                                    let mut ids: Vec<String> = s.model.manager_roots(s.show_archived).into_iter()
+                                        .filter(|session| s.model.automation_run_listed(session, s.show_automation_runs))
+                                        .map(|session| session.id.clone()).collect();
+                                    ids.extend(s.model.chat_roots(s.show_archived).into_iter().map(|session| session.id.clone()));
+                                    ids
+                                } else {
+                                    projects.iter().flat_map(|p| s.model.roots_of(p, s.show_archived)).into_iter()
+                                        .filter(|session| s.model.automation_run_listed(session, s.show_automation_runs))
+                                        .map(|session| session.id.clone()).collect()
+                                };
                                 // The Subagents section follows the session rows with each child.
                                 if let Some(viewed) = s.model.selected() {
                                     let root = s.model.root_of(viewed).to_owned();
@@ -1136,6 +1153,37 @@ fn status_slot(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     else if m.is_unread(id) { text("●").font(BASE).color(t.info) }
     else { glyph(&ic::SESSIONS, 14.0, t.muted) };
     mark.key(format!("row-status-{id}"))
+}
+
+fn chat_row(s: &State, ses: &Session, selected: bool, t: &Tokens) -> El {
+    let focused = s.session_list_focused && s.focused_session_row.as_deref().map_or(selected, |id| id == ses.id);
+    let title = if ses.title.trim().is_empty() { "WhatsApp chat".to_owned() } else { ses.title.clone() };
+    let at = ses.last_user.max(ses.updated).max(ses.created);
+    let time = fmt::rel_time(at, s.now);
+    let id = ses.id.clone();
+    let focus_id = ses.id.clone();
+    let menu_id = ses.id.clone();
+    let label = format!("{title}, WhatsApp chat{}", if time.is_empty() { String::new() } else { format!(", {time}") });
+    let mut r = row().key(ses.id.clone()).w_full().min_h(m::HEIGHT_COMPACT).px(m::SPACE_3).py(m::SPACE_1).gap(m::SPACE_2).center_y()
+        .radius(m::RADIUS_CONTROL).role("button").focusable(true).no_focus_ring().focus_selected(selected).label(label)
+        .child(el().w(16.0).center().child(glyph(&ic::SESSIONS, 14.0, t.muted)))
+        .child(text(title).font(if selected { BASE_MED } else { BASE })
+            .color(if focused { t.accent } else if selected { t.highlight } else { t.text })
+            .truncate().grow(1.0).shrink().min_w(0.0))
+        .child(text(time).font(META).color(if focused { t.accent } else { t.muted }))
+        .on_focus_change(move |s: &mut State, on, _| {
+            if on { s.focused_session_row = Some(focus_id.clone()); }
+            else if s.focused_session_row.as_deref() == Some(&focus_id) { s.focused_session_row = None; }
+        })
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            let mods = tx.mods();
+            if mods.cmd || mods.ctrl { crate::layout::open_session_to_side(s, id.clone()); }
+            else { app::open_session(s, id.clone()); if app::AUTO_FOCUS { tx.focus_when_shown("composer", true); } }
+            tx.instant();
+        })
+        .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| crate::row_menu::open_session(s, menu_id.clone(), (p.x, p.y)));
+    if selected { r = r.fill(t.sidebar_selected).radius(0.0); } else { r = r.hover_fill(t.hover); }
+    r
 }
 
 fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, k: &Kit, t: &Tokens) -> El {
@@ -1483,6 +1531,10 @@ fn subagent_heading(s: &State, id: &str, t: &Tokens, window_w: f32) -> El {
 /// focuses the group and gives that session the live composer.
 fn peer_dock(s: &State, gid: u32, id: &str, t: &Tokens) -> El {
     let sid = id.to_owned();
+    if s.model.is_chat(id) {
+        return col().key(format!("peer-chat-note-{gid}")).w_full().max_w(COLUMN).px(14.0).pt(12.0).pb(8.0)
+            .child(text(crate::compose::WHATSAPP_CHAT_NOTE).font(BASE).color(t.muted).key(format!("peer-chat-note-text-{id}")));
+    }
     let ses = s.model.sessions.get(id);
     let busy = s.model.busy(id);
     let draft = s.drafts.get(id).map(|d| d.text.clone()).unwrap_or_default();
@@ -1778,7 +1830,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             let name = |r: &str| s.model_name(r);
             let rows = rows::build_at(m, v, &name, &s.folded, s.time_format(), s.now);
             rail_users = crate::timeline_rail::rail_users(&rows);
-            let first_key = rows.iter().find_map(|r| match r { Row::User { key, .. } => Some(key.clone()), _ => None });
+            let first_key = rows.iter().find_map(|r| match r { Row::User { key, chat: None, .. } => Some(key.clone()), _ => None });
             let first_prompt = s.first_prompt_sessions.contains(&v.session_id);
             let anchor_key: Option<String> = first_prompt.then(|| {
                 match s.prompt_anchors.get(&v.session_id).map(|a| a.key.as_str()) {
@@ -1800,7 +1852,8 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             let mut c = col().w_full();
             // Subagent navigation now uses the left-side back rail and session heading above the timeline.
             // The starting context opens the session, before its first turn.
-            if let Some(st) = v.starting.as_ref().filter(|_| !v.more) {
+            let chat_session = m.sessions.get(&v.session_id).is_some_and(|x| x.kind == "chat");
+            if let Some(st) = v.starting.as_ref().filter(|_| !v.more && !chat_session) {
                 let window = m.sessions.get(&v.session_id).and_then(|x| s.catalog.get(&x.model)).map_or(0, |c| c.context);
                 c = c.child(memo(format!("{scope}starting"), (m.version, s.ui_version, window, dark), || pickers::starting_card(s, &v.session_id, st, window, t)).key("starting"));
                 if !rows.is_empty() { c = c.child(el().w_full().h(FIRST_MESSAGE_GAP)); }
@@ -1813,7 +1866,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
             let base = (m.version, s.ui_version, s.open_tools.len(), dark, s.folded.len(), split, s.groups.tick.get(), rune_kit::mermaid::web_ready_generation());
             let mut section = None;
             for (i, r) in rows.iter().enumerate() {
-                if matches!(r, Row::User { .. }) {
+                if matches!(r, Row::User { chat: None, .. }) {
                     if let Some(previous) = section.take() { c = c.child(previous); }
                     section = Some(col().w_full().key(format!("section:{}", r.key())));
                 }
@@ -1823,7 +1876,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 // other rows stay cached.
                 let tick = if matches!(r, Row::Child { state, stale: false, .. } if matches!(state, rows::ChildState::Running | rows::ChildState::Waiting)) { s.now.floor() as i64 } else { 0 };
                 let mut element = memo(format!("{scope}row:{}", r.key()), (base, live, first, group, tick), || row_view(s, r, &v.session_id, first, k, t, dark, window_w, group)).key(r.key().to_owned());
-                if let Row::User { key, .. } = r {
+                if let Row::User { key, chat: None, .. } = r {
                     let (rail_scope, user_key) = (scroll_key.clone(), key.clone());
                     let first = anchor_key.as_deref() == Some(key.as_str());
                     let session_id = v.session_id.clone();
@@ -1856,7 +1909,7 @@ fn timeline(s: &State, k: &Kit, t: &Tokens, dark: bool, window_w: f32, peer: Opt
                 }
                 if let Some(ref mut current) = section {
                     *current = std::mem::replace(current, col()).child(element);
-                    if let Row::User { key, text: body, meta, .. } = r {
+                    if let Row::User { key, text: body, meta, chat: None, .. } = r {
                         let label = fmt::first_line(body).to_owned();
                         let number = meta.split(" · ").find(|part| part.starts_with('#')).unwrap_or_default();
                         let pinned_key = format!("{scope}{}:{key}", v.session_id);
@@ -2188,7 +2241,72 @@ pub(crate) fn paste_text_colored(inline: &[crate::rows::InlineSegment], font: ru
 
 pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens, dark: bool, window_w: f32, group: u32) -> El {
     match r {
-        Row::User { key, text: body, inline, images, meta, turn, folded, .. } => {
+        Row::User { key, text: body, inline, images, meta, turn, folded, chat } => {
+            if let Some(chat) = chat {
+                let copy_text = (*body).to_owned();
+                let copied = copy_confirmed(s, &format!("user:{key}"));
+                let copy_body = copy_text.clone();
+                let feedback_key = format!("user:{key}");
+                let copy_button = {
+                    el().key(format!("user-copy:{key}")).size(22.0, 22.0).center().radius(3.0).hover_fill(t.hover)
+                        .role("button").label(if copied { "Copied" } else { "Copy message" }).help(if copied { "Copied" } else { "Copy message" }).focusable(true)
+                        .child(if copied { checkmark(t.faint) } else { glyph(&ic::COPY, 12.0, t.faint) })
+                        .on_press(move |s: &mut State, tx: &mut Tx| copy_with_feedback(s, tx, feedback_key.clone(), copy_body.clone()))
+                };
+                let focus = crate::timeline_menu::Focus {
+                    kind: crate::timeline_menu::FocusKind::UserMessage,
+                    copy: copy_text.clone(),
+                    ..Default::default()
+                };
+                let menu = vec![crate::timeline_menu::Item::new("Copy message", crate::timeline_menu::Action::Copy(copy_text.clone()))];
+                let answer = chat.parsed.as_ref().is_some_and(|p| p.answer);
+                let sender_color = if answer { t.text } else { t.secondary };
+                let body_color = if answer { t.text } else { t.muted };
+                let mut content = col().grow(1.0).shrink().min_w(0.0).gap(3.0);
+                if let Some(parsed) = chat.parsed.as_ref() {
+                    let mut head = row().w_full().gap(6.0).center_y()
+                        .child(text(parsed.sender.clone()).font(BASE_MED).color(sender_color).truncate().shrink().min_w(0.0));
+                    if let Some(mark) = parsed.role.mark() {
+                        head = head.child(el().px(5.0).py(1.0).radius(3.0).fill(t.sidebar)
+                            .child(text(mark).font(MONO).color(if answer { t.secondary } else { t.muted })));
+                    }
+                    if let Some(time) = &parsed.time {
+                        head = head.child(text(time.clone()).font(META).color(t.muted));
+                    }
+                    content = content.child(head);
+                    if let Some(q) = &parsed.quoted {
+                        let mut quote = col().w_full().gap(1.0).pl(8.0).border_sides([0.0, 0.0, 0.0, 1.0], t.border);
+                        quote = quote.child(text(q.sender.clone()).font(META).color(t.muted).truncate());
+                        if !q.text.is_empty() {
+                            quote = quote.child(text(q.text.clone()).font(BASE).color(t.muted).wrap_anywhere().max_lines(2));
+                        }
+                        content = content.child(quote);
+                    }
+                    content = content.child(text(parsed.text.clone()).key(format!("user-text:{key}")).font(PROSE).color(body_color)
+                        .wrap_anywhere().shrink().min_w(0.0).selectable(true));
+                } else {
+                    content = content.child(text((*body).clone()).key(format!("user-text:{key}")).font(PROSE).color(t.secondary)
+                        .wrap_anywhere().shrink().min_w(0.0).selectable(true));
+                }
+                let row_key = (*key).to_owned();
+                let focus_for_row = focus.clone();
+                return col().w_full().pt(if first { 0.0 } else { 8.0 }).pb(2.0).focusable(true).hover_group()
+                    .on_focus_change(move |s: &mut State, on: bool, _: &mut Tx| {
+                        if on { s.row_focus = Some(focus_for_row.clone()); }
+                        if on { if let Some(id) = s.model.selected().map(str::to_owned) {
+                            s.turn_cursor.insert(id, row_key.clone());
+                        } }
+                    })
+                    .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| crate::commands::dispatch_context_key(s, "turn", ev, tx))
+                    .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
+                        crate::timeline_menu::open(s, menu.clone(), (p.x, p.y));
+                    })
+                    .child(row().w_full().gap(8.0).items_start()
+                        .child(content)
+                        .child(row().shrink().center_y().padding(2.0).radius(3.0).fill(t.raised)
+                            .group_opacity(if copied { 1.0 } else { 0.0 }, 1.0)
+                            .child(copy_button)))
+            }
             let fold_key = turn.clone();
             let cursor_fold = turn.clone();
             let toggle_fold = move |s: &mut State| { if !s.folded.remove(&fold_key) { s.folded.insert(fold_key.clone()); } };
@@ -3424,6 +3542,10 @@ fn dock(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     if id.as_deref().is_some_and(|id| m.is_archived_manager(id)) {
         return c.child(row().key("manager-note").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).center_y().label(crate::compose::ARCHIVED_MANAGER_NOTE)
             .child(text(crate::compose::ARCHIVED_MANAGER_NOTE).font(BASE).color(t.muted)));
+    }
+    if id.as_deref().is_some_and(|id| m.is_chat(id)) {
+        return c.child(row().key("chat-note").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).center_y().label(crate::compose::WHATSAPP_CHAT_NOTE)
+            .child(text(crate::compose::WHATSAPP_CHAT_NOTE).font(BASE).color(t.muted)));
     }
     // The question card stays above the ordinary composer, whose draft is isolated while answering.
     // Composer popups are out of flow: they hang off a zero-height anchor on the composer's top edge.

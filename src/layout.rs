@@ -640,7 +640,7 @@ pub struct Docs {
 /// Open a tab in the focused group (or show it where it already is there) and make it active.
 /// Switch to the project layout a session belongs to (a no-op when it is already shown).
 pub fn switch_to_session_project(s: &mut State, id: &str) {
-    if let Some(session) = s.model.sessions.get(id).filter(|x| x.kind != "manager") {
+    if let Some(session) = s.model.sessions.get(id).filter(|x| x.kind != "manager" && x.kind != "chat") {
         let project = session.project_id.clone();
         let directory = if session.directory.is_empty() { s.model.projects.get(&project).map(|p| p.path.clone()).unwrap_or_default() } else { session.directory.clone() };
         crate::layout_store::switch(s, &project, &directory);

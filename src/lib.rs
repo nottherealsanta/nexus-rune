@@ -124,6 +124,7 @@ pub mod timeline_menu;
 pub mod usage_ui;
 pub mod voice;
 pub mod wake;
+pub mod whatsapp;
 #[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
 mod wake_native;
 pub mod option_gesture;

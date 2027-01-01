@@ -1288,6 +1288,8 @@ pub fn placeholder(s: &State, has_session: bool, busy: bool) -> &'static str {
 pub const MANAGER_NO_STEER: &str = "Steer and queue are not available for Manager sessions";
 /// Shown in place of the composer for an archived Manager session.
 pub const ARCHIVED_MANAGER_NOTE: &str = "Archived Manager session";
+/// Shown in place of the composer for a WhatsApp channel chat.
+pub const WHATSAPP_CHAT_NOTE: &str = "This chat happens in WhatsApp. Nexus answers there.";
 
 /// Send the draft. `mode`: `send` (a steer while busy), `queue`, or `interrupt`.
 pub fn send(s: &mut State, mode: &str, tx: &mut Tx) {

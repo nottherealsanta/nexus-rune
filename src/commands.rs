@@ -238,6 +238,15 @@ pub fn availability(s: &State, c: &Cmd) -> Result<(), String> {
     }
     if s.is_phone() && crate::phone::desktop_only(&c.id) { return Err(crate::phone::UNAVAILABLE.into()); }
     if c.id == "attention.open" && !s.model.has_attention { return Err("Needs a newer Core.".into()); }
+    if subject(s).and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.kind == "chat")
+        && matches!(c.id.as_str(),
+            "session.send" | "composer.steer" | "composer.queue" | "composer.interrupt_send"
+            | "session.continue" | "session.handoff" | "session.handoff_stop" | "session.handoff_remove"
+            | "model.change" | "model.effort" | "model.effort_cycle" | "agent.change" | "agent.cycle"
+            | "message.fork" | "tools.configure" | "skills.configure" | "mcp.configure")
+    {
+        return Err("Not available for WhatsApp chats.".into());
+    }
     // Core's file/open only accepts loopback requests, so the browser build disables these up front
     // instead of offering a command that Core must refuse.
     if cfg!(target_arch = "wasm32") && matches!(c.id.as_str(), "files.open_system" | "files.open_location" | "file.open_external") {

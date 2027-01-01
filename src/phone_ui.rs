@@ -2210,7 +2210,7 @@ mod phone_link_rows_tests {
         let render = |s: &State, _: &mut rune::Cx<State>| {
             let row = crate::rows::Row::User {
                 key: "u".into(), text: "see /tmp/a.txt and src/main.rs".into(), inline: vec![], images: vec![],
-                meta: String::new(), turn: String::new(), folded: None,
+                meta: String::new(), turn: String::new(), folded: None, chat: None,
             };
             row_view(s, &row, "s", false, crate::theme::kit(false), crate::theme::tokens(false), false)
         };

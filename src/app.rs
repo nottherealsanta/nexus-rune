@@ -1112,6 +1112,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 load_catalog(s);
                 load_config(s);
                 load_manager(s);
+                load_chat_sessions(s);
                 if let Some(p) = s.project.clone() { load_worktrees(s, &p); }
                 if !s.is_phone() { crate::resources::load(s); }
                 load_selected(s);
@@ -1174,6 +1175,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                     if s.is_phone() { crate::phone::open(s, id); } else { open_session(s, id); }
                 }
             }
+            load_chat_sessions(s);
             crate::layout::prune(s);
             if s.project.as_ref().is_none_or(|p| !s.model.projects.contains_key(p)) {
                 s.project = s.model.ordered_projects().first().map(|p| p.id.clone());
@@ -1201,6 +1203,8 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             let root_finished = owner.is_some_and(|id| s.model.sessions.contains_key(id))
                 && root_turn_finished(&v, owner, root.as_deref(), was_busy);
             let asked = s.model.approvals.len() + s.model.questions.len();
+            let chat_before = owner.or_else(|| v.pointer("/data/id").and_then(Value::as_str))
+                .and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.kind == "chat");
             let applied = s.model.apply(&v);
             // A request's sheet rises as it arrives and leaves; nothing the reader did caused this commit.
             if s.is_phone() && asked != s.model.approvals.len() + s.model.questions.len() { tx.animated(); }
@@ -1226,6 +1230,11 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 crate::alerts::settle_pending(s, ty, owner, v.get("data").unwrap_or(&Value::Null));
                 // A failed turn says so with the error, once; its idle then does not also say finished.
                 let data = v.get("data").unwrap_or(&Value::Null);
+                let chat_event = matches!(ty, "session.created" | "session.updated" | "session.deleted")
+                    && (data["kind"].as_str() == Some("chat") || chat_before
+                        || owner.and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.kind == "chat")
+                        || data["id"].as_str().and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.kind == "chat"));
+                if chat_event { load_chat_sessions(s); }
                 if ty == "session.error" && data["kind"].as_str() != Some("interrupted") {
                     if let Some(id) = owner.filter(|id| s.model.root_of(id) == *id) {
                         let error = data["message"].as_str().unwrap_or("");
@@ -1605,7 +1614,7 @@ pub fn open_session(s: &mut State, id: String) {
     let root = s.model.root_of(&id).to_owned();
     crate::layout::switch_to_session_project(s, &root);
     let waiting_for_layout = !s.is_phone() && s.model.sessions.get(&root)
-        .is_some_and(|x| x.kind != "manager" && !s.worktrees.contains_key(&x.project_id));
+        .is_some_and(|x| x.kind != "manager" && x.kind != "chat" && !s.worktrees.contains_key(&x.project_id));
     s.pending_open = waiting_for_layout.then(|| id.clone());
     let views = &mut s.layout.focused_mut().tab_views;
     if root != id {
@@ -1662,9 +1671,9 @@ pub fn select_session(s: &mut State, id: String) {
     }
     s.draft = s.drafts.remove(&id).unwrap_or_default();
     crate::new_draft::take_attach(s, &id);
-    let manager = s.model.is_manager(&id);
-    if manager { s.general = true; } else if s.general { s.general = false; }
-    let project = s.model.sessions.get(&id).map(|x| x.project_id.clone()).filter(|p| !manager && !p.is_empty());
+    let general = s.model.is_manager(&id) || s.model.is_chat(&id);
+    if general { s.general = true; } else if s.general { s.general = false; }
+    let project = s.model.sessions.get(&id).map(|x| x.project_id.clone()).filter(|p| !general && !p.is_empty());
     if let Some(p) = project.filter(|p| s.project.as_ref() != Some(p)) {
         s.project = Some(p.clone());
         load_worktrees(s, &p);
@@ -1797,6 +1806,14 @@ pub fn load_manager(s: &mut State) {
 pub(crate) fn manager_loaded<E>(s: &mut State, epoch: u64, r: Result<Value, E>) {
     if epoch != s.manager_ui.start_epoch { return; }
     if let Ok(v) = r { s.manager = Some(v); crate::manager::sync_status(s); s.model.bump(); }
+}
+
+/// Load the WhatsApp channel chats next to the Manager sessions. An older Core refuses `kind=chat`:
+/// then there is nothing to show and no error.
+pub fn load_chat_sessions(s: &mut State) {
+    net::send(&s.handle, "GET", "/api/session?kind=chat", None, |s: &mut State, r, _| {
+        if let Ok(Value::Array(rows)) = r { s.model.apply_chat_list(&rows); }
+    });
 }
 
 pub fn load_config(s: &mut State) {

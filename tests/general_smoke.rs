@@ -34,6 +34,11 @@ fn answer(mut stream: TcpStream, empty: bool) {
     let request = String::from_utf8_lossy(&raw).to_string();
     let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
     let path_only = path.split('?').next().unwrap_or(&path).to_owned();
+    if path_only == "/api/session" && path.contains("kind=chat") {
+        let body = r#"{"error":{"message":"kind must be 'user' or 'manager'"}}"#;
+        let _ = write!(stream, "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+        return;
+    }
     if path_only == "/api/event" {
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"stream-general\"}\n\n");
         return;
@@ -123,4 +128,13 @@ fn a_manager_session_shows_its_timeline_and_a_real_composer() {
     assert!(has_text(&els, "Plan the release"), "the ordinary timeline shows");
     assert!(has_key(&els, "composer") && !has_key(&els, "manager-note"), "a Manager session has a composer");
     assert!(has_text(&els, "Manager"), "labelled Manager");
+}
+
+#[test]
+fn a_kind_chat_error_leaves_the_manager_list_working() {
+    let els = run("chat-error", r#"[{"t":1.2,"type":"secondary-click","key":"manager"},{"t":1.6,"type":"tap","key":"manager-menu-all-sessions"}]"#);
+    assert!(has_text(&els, "Manager episode one"));
+    assert!(has_key(&els, "m1"), "the Manager session is listed");
+    assert!(!has_key(&els, "whatsapp-head"), "no WhatsApp group when Core refuses kind=chat");
+    assert!(!els.iter().any(|e| e["text"].as_str().is_some_and(|t| t.contains("kind must be"))), "no error is shown: {els:?}");
 }

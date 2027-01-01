@@ -1150,7 +1150,7 @@ impl Model {
     /// archived ones only with `archived`, after the active ones.
     pub fn roots_of(&self, project: &str, archived: bool) -> Vec<&Session> {
         let mut ss: Vec<&Session> = self.sessions.values()
-            .filter(|s| s.kind != "manager" && s.project_id == project && s.parent_id.is_none() && (archived || !s.archived))
+            .filter(|s| s.kind != "manager" && s.kind != "chat" && s.project_id == project && s.parent_id.is_none() && (archived || !s.archived))
             .collect();
         let at = |s: &Session| if s.last_user > 0.0 { s.last_user } else { s.created };
         ss.sort_by(|a, b| a.archived.cmp(&b.archived)
@@ -1169,6 +1169,33 @@ impl Model {
             .then(self.sidebar_working(&b.id).cmp(&self.sidebar_working(&a.id)))
             .then(at(b).total_cmp(&at(a))).then(a.id.cmp(&b.id)));
         ss
+    }
+
+    /// WhatsApp channel chats, newest last message first; superseded rollover sessions stay out.
+    pub fn chat_roots(&self, archived: bool) -> Vec<&Session> {
+        let mut ss: Vec<&Session> = self.sessions.values()
+            .filter(|s| s.kind == "chat" && s.parent_id.is_none() && s.continued_to.is_none() && (archived || !s.archived))
+            .collect();
+        let at = |s: &Session| s.last_user.max(s.updated).max(s.created);
+        ss.sort_by(|a, b| a.archived.cmp(&b.archived)
+            .then(self.sidebar_working(&b.id).cmp(&self.sidebar_working(&a.id)))
+            .then(at(b).total_cmp(&at(a))).then(a.id.cmp(&b.id)));
+        ss
+    }
+
+    /// Merge `GET /api/session?kind=chat` into the model: chats are absent from the main snapshot.
+    pub fn apply_chat_list(&mut self, rows: &[Value]) {
+        let ids: HashSet<String> = rows.iter().filter_map(|row| row.get("id").and_then(Value::as_str).map(str::to_owned)).collect();
+        self.sessions.retain(|id, s| s.kind != "chat" || ids.contains(id));
+        for row in rows {
+            let mut session = session_of(row);
+            if let Some(old) = self.sessions.get(&session.id) { merge_inventory(&mut session, row, old); }
+            self.sessions.insert(session.id.clone(), session);
+        }
+        if let Some(sel) = self.selected().map(str::to_owned) {
+            if !self.sessions.contains_key(&sel) { self.view = None; }
+        }
+        self.bump();
     }
 
     /// An archived Manager session is read-only: the composer is a note.
@@ -1194,6 +1221,11 @@ impl Model {
 
     pub fn is_manager(&self, id: &str) -> bool {
         self.sessions.get(id).is_some_and(|s| s.kind == "manager")
+    }
+
+    /// Whether `id` is a WhatsApp channel chat: Core refuses direct prompts and forks to it.
+    pub fn is_chat(&self, id: &str) -> bool {
+        self.sessions.get(id).is_some_and(|s| s.kind == "chat")
     }
 
     pub fn children_of(&self, id: &str) -> Vec<&Session> {
