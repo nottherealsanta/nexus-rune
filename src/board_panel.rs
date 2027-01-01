@@ -86,6 +86,58 @@ fn nonempty<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str).filter(|x| !x.trim().is_empty())
 }
 
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+fn month_name(m: u32) -> &'static str {
+    MONTHS.get(m.saturating_sub(1) as usize).copied().unwrap_or("")
+}
+
+fn same_year(y: i32) -> bool {
+    crate::fmt::local_ymd(crate::fmt::now()).map(|(now, ..)| now) == Some(y)
+}
+
+/// An ISO date or date-time (`2027-01-01` or `2027-01-01 14:03`): `1 Jan` or `1 Jan 14:03` this year.
+pub(crate) fn stamp_text(value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        return String::new();
+    }
+    let date = value.split_once([' ', 'T']).map(|(d, _)| d).unwrap_or(value);
+    let mut parts = date.split('-');
+    let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
+        return value.to_owned();
+    };
+    let (Ok(y), Ok(m), Ok(d)) = (y.parse::<i32>(), m.parse::<u32>(), d.parse::<u32>()) else {
+        return value.to_owned();
+    };
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return value.to_owned();
+    }
+    let month = month_name(m);
+    let clock = value
+        .split_once([' ', 'T'])
+        .map(|(_, rest)| rest.trim())
+        .and_then(|rest| {
+            let hh = rest.get(0..2)?;
+            let mm = rest.get(3..5)?;
+            if rest.as_bytes().get(2) != Some(&b':') {
+                return None;
+            }
+            let (h, mi) = (hh.parse::<u32>().ok()?, mm.parse::<u32>().ok()?);
+            if h < 24 && mi < 60 {
+                Some(format!("{h:02}:{mi:02}"))
+            } else {
+                None
+            }
+        });
+    match (clock, same_year(y)) {
+        (Some(c), true) => format!("{d} {month} {c}"),
+        (Some(c), false) => format!("{d} {month} {y} {c}"),
+        (None, true) => format!("{d} {month}"),
+        (None, false) => format!("{d} {month} {y}"),
+    }
+}
+
 fn kind_words(kind: &str) -> &'static str {
     match kind {
         "decision" => "Needs a decision",
@@ -487,6 +539,7 @@ fn button(key: String, label: &str, primary: bool, destructive: bool, disabled: 
     let mut b = el()
         .key(key)
         .min_h(30.0)
+        .w_fit()
         .px(12.0)
         .radius(6.0)
         .center()
@@ -513,10 +566,10 @@ pub(crate) fn answer_box(s: &State, id: &str, k: &Kit, placeholder: &str, label:
     let draft = s.board.panel.drafts.get(id).unwrap_or(&empty);
     let idc = id.to_owned();
     let area = TextArea::new(draft)
-        .plain()
         .placeholder(placeholder.to_owned())
         .auto_grow(1, 6)
         .label(label.to_owned())
+        .width(None)
         .on_edit(move |s: &mut State| {
             s.board.panel.drafts.entry(idc.clone()).or_insert_with(|| TextEdit::new(""))
         })
@@ -526,10 +579,9 @@ pub(crate) fn answer_box(s: &State, id: &str, k: &Kit, placeholder: &str, label:
         .w_full();
     col()
         .w_full()
-        .gap(4.0)
-        .child(text(label.to_owned()).font(META).color(t.muted))
+        .gap(6.0)
+        .child(text(label.to_owned()).font(META).color(t.secondary))
         .child(area)
-        .child(el().h(0.0))
 }
 
 pub(crate) fn comment_box(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
@@ -537,10 +589,10 @@ pub(crate) fn comment_box(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     let draft = s.board.panel.comments.get(id).unwrap_or(&empty);
     let idc = id.to_owned();
     let area = TextArea::new(draft)
-        .plain()
         .placeholder("Add a comment".to_owned())
         .auto_grow(1, 4)
         .label("Comment")
+        .width(None)
         .on_edit(move |s: &mut State| {
             s.board.panel.comments.entry(idc.clone()).or_insert_with(|| TextEdit::new(""))
         })
@@ -550,9 +602,30 @@ pub(crate) fn comment_box(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
         .w_full();
     let idc = id.to_owned();
     let busy = s.board.panel.busy;
-    let b = button("board-panel-comment-button".into(), "Comment", false, false, busy, t)
+    let b = el()
+        .key("board-panel-comment-button")
+        .h(28.0)
+        .px(10.0)
+        .w_fit()
+        .radius(6.0)
+        .center()
+        .role("button")
+        .label("Comment")
+        .disabled(busy)
+        .border(1.0, t.border)
+        .hover_fill(t.hover)
+        .child(text("Comment").font(BASE_MED).color(t.secondary).truncate())
         .on_press(move |s: &mut State, _: &mut Tx| comment(s, &idc));
-    let mut c = col().key("board-panel-comment-block").w_full().gap(6.0).child(area).child(b);
+    let mut b = b;
+    if busy {
+        b = b.opacity(0.45);
+    }
+    let mut c = col()
+        .key("board-panel-comment-block")
+        .w_full()
+        .gap(8.0)
+        .child(area)
+        .child(row().w_full().child(b));
     if let Some(e) = &s.board.panel.comment_error {
         c = c
             .child(text(e.clone()).font(META).color(t.error).wrap().key("board-panel-comment-error"));
@@ -581,27 +654,35 @@ pub(crate) fn option_row(
             .color(if chosen { t.text } else { t.secondary })
             .wrap(),
     );
-    if recommended {
-        words = words.child(text("Recommended").font(META).color(t.muted));
-    }
     let idc = id.to_owned();
-    let r = row()
+    let mut line = row().w_full().gap(8.0).items_start();
+    line = line
+        .child(el().h(20.0).center().child(marker))
+        .child(el().h(20.0).center().child(text((i + 1).to_string()).font(MONO).color(t.muted).w(12.0)))
+        .child(words);
+    if recommended {
+        line = line.child(
+            el()
+                .h(20.0)
+                .center()
+                .shrink()
+                .child(text("Recommended").font(META).color(t.muted)),
+        );
+    }
+    let r = el()
         .key(format!("board-panel-option-{id}-{}", i + 1))
         .w_full()
-        .min_h(36.0)
-        .gap(8.0)
-        .items_start()
-        .px(8.0)
-        .py(4.0)
-        .radius(4.0)
-        .fill(if chosen { t.selection } else { rune::Color::TRANSPARENT })
+        .min_h(40.0)
+        .px(10.0)
+        .py(8.0)
+        .radius(6.0)
+        .border(1.0, t.border)
+        .fill(if chosen { t.row_selected } else { rune::Color::TRANSPARENT })
         .hover_fill(t.hover)
         .role("radio")
         .checked(chosen)
         .disabled(busy)
-        .child(el().h(20.0).center().child(marker))
-        .child(text((i + 1).to_string()).font(MONO).color(t.muted).w(12.0))
-        .child(words);
+        .child(line);
     r.on_press(move |s: &mut State, tx: &mut Tx| {
         if s.board.panel.busy {
             return;
@@ -620,8 +701,8 @@ pub(crate) fn thumbnails(s: &State, id: &str, names: &[String], t: &Tokens) -> E
             .key(format!("board-panel-image-{id}-{n}"))
             .size(112.0, 84.0)
             .radius(3.0)
-            .border(1.0, t.border_strong)
-            .fill(t.panel);
+            .border(1.0, t.border)
+            .fill(t.canvas);
         if let Some(pixels) = s.board.panel.images.get(&key) {
             box_ = box_.pixels_fit(pixels.pixels(), rune::SurfaceFit::Fill);
         }
@@ -797,7 +878,7 @@ pub(crate) fn actions_block(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens)
     if has { Some(block) } else { None }
 }
 
-pub(crate) fn detail_content(s: &State, id: &str, d: &Value, t: &Tokens) -> El {
+fn heading(d: &Value, t: &Tokens) -> El {
     let title = nonempty(d, "title").unwrap_or("Untitled");
     let project = nonempty(d, "project_name").unwrap_or("Global");
     let mut heading = col()
@@ -807,20 +888,64 @@ pub(crate) fn detail_content(s: &State, id: &str, d: &Value, t: &Tokens) -> El {
         .child(text(title.to_owned()).font(TITLE).color(t.text).wrap().selectable(true))
         .child(text(project.to_owned()).font(META).color(t.muted));
     if d["session"]["busy"].as_bool() == Some(true) {
-        heading = heading.child(
-            row()
-                .gap(4.0)
-                .center_y()
-                .child(text("●").font(META).color(t.info))
-                .child(text("Running").font(META).color(t.info)),
-        );
+        heading = heading.child(text("Running").font(META).color(t.info));
     }
+    heading
+}
+
+/// The one filled area at the top of the panel: kind, question, pictures, options, answer box and
+/// the main action, all inside one card.
+fn question_card(s: &State, id: &str, d: &Value, n: &Value, k: &Kit, t: &Tokens) -> El {
+    let kind = n["kind"].as_str().unwrap_or("");
+    let mut q = col()
+        .key("board-panel-question")
+        .w_full()
+        .gap(10.0)
+        .padding(12.0)
+        .radius(8.0)
+        .fill(t.panel)
+        .child(text(kind_words(kind)).font(BASE_MED).color(t.warning));
+    if let Some(question) = nonempty(n, "question") {
+        q = q.child(text(question.to_owned()).font(BASE).color(t.text).wrap().selectable(true));
+    }
+    let images: Vec<String> = n["images"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .unwrap_or_default();
+    if !images.is_empty() {
+        q = q.child(thumbnails(s, id, &images, t));
+    }
+    if let Some(opts) = n["options"].as_array().filter(|a| !a.is_empty()) {
+        let rec = n["recommended"].as_u64();
+        let chosen = s.board.panel.chosen.get(id).copied().flatten();
+        let mut rows = col().w_full().gap(6.0);
+        for (i, opt) in opts.iter().enumerate() {
+            let label = opt.as_str().unwrap_or("");
+            rows = rows.child(option_row(
+                id,
+                i,
+                label,
+                rec == Some((i + 1) as u64),
+                chosen == Some(i),
+                s.board.panel.busy,
+                t,
+            ));
+        }
+        q = q.child(rows);
+    }
+    if let Some(actions) = actions_block(s, id, d, k, t) {
+        q = q.child(actions);
+    }
+    q
+}
+
+pub(crate) fn detail_content(s: &State, id: &str, d: &Value, t: &Tokens) -> El {
     let mut c = col()
         .key("board-panel-main")
         .w_full()
         .gap(14.0)
         .justify_start()
-        .child(heading);
+        .child(heading(d, t));
 
     if let Some(err) = nonempty(d, "error") {
         let path = nonempty(d, "path").unwrap_or("").to_owned();
@@ -858,13 +983,7 @@ pub(crate) fn detail_content(s: &State, id: &str, d: &Value, t: &Tokens) -> El {
             .key("board-panel-question")
             .w_full()
             .gap(8.0)
-            .child(
-                row()
-                    .gap(6.0)
-                    .center_y()
-                    .child(text("◆").font(BASE).color(t.warning))
-                    .child(text(kind_words(kind)).font(BASE_MED).color(t.warning)),
-            );
+            .child(text(kind_words(kind)).font(BASE_MED).color(t.warning));
         if let Some(question) = nonempty(n, "question") {
             q = q.child(text(question.to_owned()).font(BASE).color(t.text).wrap().selectable(true));
         }
@@ -901,7 +1020,7 @@ pub(crate) fn detail_content(s: &State, id: &str, d: &Value, t: &Tokens) -> El {
 
 /// The ticket's sections below the question and its answer box.
 pub(crate) fn sections(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> El {
-    let mut c = col().key("board-panel-sections").w_full().gap(14.0).justify_start();
+    let mut c = col().key("board-panel-sections").w_full().gap(16.0).justify_start();
     if let Some(now) = nonempty(d, "now") {
         c = c.child(section(
             "Now",
@@ -947,23 +1066,38 @@ pub(crate) fn sections(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> E
     }
 
     if let Some(items) = d["decisions"].as_array().filter(|a| !a.is_empty()) {
-        let mut list = col().w_full().gap(6.0);
+        let mut list = col().w_full().gap(8.0);
         for item in items {
             let date = item["date"].as_str().unwrap_or("");
             let words = item["text"].as_str().unwrap_or("");
             list = list.child(
                 row()
                     .w_full()
-                    .gap(8.0)
+                    .gap(10.0)
                     .items_start()
-                    .child(text(date.to_owned()).font(META).color(t.muted).w(78.0))
-                    .child(text(words.to_owned()).font(BASE).color(t.text).wrap().selectable(true)),
+                    .child(
+                        text(stamp_text(date))
+                            .font(META)
+                            .color(t.muted)
+                            .w(84.0)
+                            .shrink(),
+                    )
+                    .child(
+                        text(words.to_owned())
+                            .font(BASE)
+                            .color(t.text)
+                            .wrap()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .selectable(true),
+                    ),
             );
         }
         c = c.child(section("Decisions", list, t));
     }
 
-    let mut log = col().key("board-panel-log").w_full().gap(10.0);
+    let mut log = col().key("board-panel-log").w_full().gap(12.0);
     if let Some(entries) = d["log"].as_array() {
         for entry in entries.iter().rev() {
             let by = entry["by"].as_str().unwrap_or("");
@@ -973,9 +1107,23 @@ pub(crate) fn sections(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> E
             let mut e = col()
                 .w_full()
                 .gap(3.0)
-                .child(text(format!("{time} · {author}")).font(META).color(t.muted));
+                .child(
+                    text(format!("{} · {author}", stamp_text(time)))
+                        .font(META)
+                        .color(t.muted)
+                        .wrap(),
+                );
             if !words.trim().is_empty() {
-                e = e.child(text(words.to_owned()).font(BASE).color(t.text).wrap().selectable(true));
+                e = e.child(
+                    text(words.to_owned())
+                        .font(BASE)
+                        .color(t.text)
+                        .wrap()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .selectable(true),
+                );
             }
             let images: Vec<String> = entry["images"]
                 .as_array()
@@ -1044,7 +1192,7 @@ pub(crate) fn sections(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> E
                     .child(text(br.to_owned()).font(MONO).color(t.text).wrap().selectable(true)),
             );
         }
-        c = c.child(ws);
+        c = c.child(section("Workspace", ws, t));
     }
 
     if let Some(other) = nonempty(d, "other") {
@@ -1205,14 +1353,23 @@ pub fn view(s: &State, k: &Kit, t: &Tokens, _h: f32, layer: &mut Vec<El>) -> El 
         );
     }
 
-    let mut content = col().key("board-panel-content").w_full().gap(14.0).justify_start();
+    let mut content = col().key("board-panel-content").w_full().gap(18.0).justify_start();
     if let Some(d) = detail {
-        content = content.child(detail_content(s, &id, d, t));
         if !broken {
-            if let Some(actions) = actions_block(s, &id, d, k, t) {
-                content = content.child(actions);
+            if let Some(n) = d.get("needs_you").filter(|n| !n.is_null()) {
+                content = content
+                    .child(heading(d, t))
+                    .child(question_card(s, &id, d, n, k, t))
+                    .child(sections(s, &id, d, k, t));
+            } else {
+                content = content.child(heading(d, t));
+                if let Some(actions) = actions_block(s, &id, d, k, t) {
+                    content = content.child(actions);
+                }
+                content = content.child(sections(s, &id, d, k, t));
             }
-            content = content.child(sections(s, &id, d, k, t));
+        } else {
+            content = content.child(detail_content(s, &id, d, t));
         }
     } else if let Some(e) = &s.board.panel.error {
         content = content.child(
@@ -1244,7 +1401,7 @@ pub fn view(s: &State, k: &Kit, t: &Tokens, _h: f32, layer: &mut Vec<El>) -> El 
         .h_full()
         .shrink()
         .justify_start()
-        .fill(t.panel)
+        .fill(t.canvas)
         .border_sides([0.0, 0.0, 0.0, 1.0], t.border)
         .child(header)
         .child(body)

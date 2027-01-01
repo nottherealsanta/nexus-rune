@@ -24,6 +24,8 @@ struct Scenario {
     event_ms: Option<u64>,
     /// A short detail (no Now, checklist, Goal or Decisions) so the comment field is on screen.
     short: bool,
+    /// The board has no tickets at all.
+    empty: bool,
 }
 
 struct Seen {
@@ -74,6 +76,14 @@ fn build_details(f: &Value) -> HashMap<String, Value> {
         };
         if id == "NEX-8" {
             d["path"] = json!("/tmp/nexus-fixture/tickets/NEX-8.md");
+        }
+        if id == "NEX-1" {
+            if let Some(decisions) = d["decisions"].as_array_mut() {
+                decisions.push(json!({
+                    "date": "2027-01-01",
+                    "text": "Keep the old index as a read-only fallback for one release, then remove it once the new index has rebuilt cleanly on two separate checkouts and the timing check still stays under 100 ms."
+                }));
+            }
         }
         out.insert(id, d);
     }
@@ -324,7 +334,11 @@ impl Run {
 
 fn run(name: &str, size: &str, theme: &str, script: &str, at: &str, scenario: Scenario) -> Run {
     let f = fixture();
-    let list = f["tickets"].as_array().unwrap().clone();
+    let list = if scenario.empty {
+        Vec::new()
+    } else {
+        f["tickets"].as_array().unwrap().clone()
+    };
     let details = build_details(&f);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -352,8 +366,8 @@ fn run(name: &str, size: &str, theme: &str, script: &str, at: &str, scenario: Sc
         let _ = std::fs::create_dir_all(&keep);
         let _ = std::fs::copy(&snap, std::path::Path::new(&keep).join(format!("{name}.png")));
     }
-    if name.starts_with("panel-") {
-        let keep = std::path::Path::new("/tmp/nexus-tickets/panel");
+    if name.starts_with("panel-") || name.starts_with("board-empty-") {
+        let keep = std::path::Path::new("/tmp/nexus-tickets/design");
         let _ = std::fs::create_dir_all(keep);
         let _ = std::fs::copy(&snap, keep.join(format!("{name}.png")));
     }
@@ -505,20 +519,40 @@ fn comment_and_move_and_delete_use_their_routes() {
 
 #[test]
 fn panel_screenshots() {
-    for (state, id, size, theme) in [
-        ("decision", "NEX-1", "1440x900", "light"),
-        ("review", "NEX-2", "1440x900", "light"),
-        ("running", "NEX-5", "1440x900", "light"),
-        ("todo", "NEX-7", "1440x900", "light"),
-        ("broken", "NEX-8", "1440x900", "light"),
-    ] {
-        let name = format!("panel-{state}-1440-{theme}");
-        let r = run(&name, size, theme, &open_script(id, ""), "3.4", Scenario::default());
+    for (tag, size) in [("1440", "1440x900"), ("1024", "1024x800")] {
+        for theme in ["light", "dark"] {
+            for (state, id) in [("decision", "NEX-1"), ("review", "NEX-2"), ("running", "NEX-5")] {
+                let name = format!("panel-{state}-{tag}-{theme}");
+                let r = run(&name, size, theme, &open_script(id, ""), "3.4", Scenario::default());
+                assert!(r.keyed("board-panel"), "{name}: panel missing: {:?}", r.texts);
+            }
+            let scroll = if tag == "1440" {
+                r#",{"t":2.8,"type":"scroll","x":1200,"y":500,"dy":-620,"dur":0.2}"#
+            } else {
+                r#",{"t":2.8,"type":"scroll","x":850,"y":450,"dy":-700,"dur":0.2}"#
+            };
+            let name = format!("panel-decision-scrolled-{tag}-{theme}");
+            let r = run(&name, size, theme, &open_script("NEX-1", scroll), "3.7", Scenario::default());
+            assert!(r.has_text("Decisions"), "{name}: decisions missing: {:?}", r.texts);
+        }
+    }
+    for (state, id) in [("todo", "NEX-7"), ("broken", "NEX-8")] {
+        let name = format!("panel-{state}-1440-light");
+        let r = run(&name, "1440x900", "light", &open_script(id, ""), "3.4", Scenario::default());
         assert!(r.keyed("board-panel"), "{name}: panel missing: {:?}", r.texts);
     }
-    for (state, id) in [("decision", "NEX-1"), ("review", "NEX-2")] {
-        let name = format!("panel-{state}-1024-dark");
-        let r = run(&name, "1024x800", "dark", &open_script(id, ""), "3.4", Scenario::default());
-        assert!(r.keyed("board-panel"), "{name}: panel missing: {:?}", r.texts);
+}
+
+#[test]
+fn empty_board_screenshots() {
+    for (tag, size) in [("1440", "1440x900"), ("1024", "1024x800")] {
+        for theme in ["light", "dark"] {
+            let name = format!("board-empty-{tag}-{theme}");
+            let script = r#"[{"t":1.4,"type":"tap","key":"Board"}]"#;
+            let r = run(&name, size, theme, script, "2.8", Scenario { empty: true, ..Default::default() });
+            assert!(r.keyed("board-page"), "{name}: {:?}", r.texts);
+            assert!(r.keyed("board-new-ticket"), "{name}: no empty-state New ticket");
+            assert!(!r.keyed("board-col-todo"), "{name}: columns must not show on an empty board");
+        }
     }
 }
