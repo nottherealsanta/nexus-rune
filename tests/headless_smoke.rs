@@ -80,6 +80,25 @@ fn stream_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+fn retry_discard_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/event") => Some("SSE-DISCARD".into()),
+        Some("/api/snapshot") => Some(format!(
+            r#"{{"watermark":{{"generation":"log_discard","head":1,"head_cursor":"log_discard:1","floor":0}},
+                "projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}}],
+                "sessions":[{{"id":"s1","project_id":"p1","title":"Discarded partial","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":1.0,"archived":false}}],"running":[],"approvals":[],"questions":[]}}"#
+        )),
+        Some("/api/session/s1/open") => Some(
+            r#"{"session":{"id":"s1","project_id":"p1","title":"Discarded partial","agent":"build","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":1.0,"updated":1.0,"archived":false},
+                "messages":[{"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":"smoke prompt"}]}],
+                "messages_more":false,"turns":[],"starting":null}"#
+                .into(),
+        ),
+        Some("/api/session/s1/prompt") => Some("{}".into()),
+        _ => body(path, d),
+    }
+}
+
 fn overview_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/snapshot") => Some(format!(r#"{{"watermark":{{"generation":"log_smoke","head":1,"head_cursor":"log_smoke:1","floor":0}},"projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}},{{"id":"p2","name":"Hidden project","path":"/tmp/hidden","position":1,"status":"inactive","created":2.0}}],"sessions":[{SESSION}],"running":[],"approvals":[],"questions":[]}}"#)),
@@ -2025,6 +2044,26 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
             let _ = write!(stream, "event: session.status\ndata: {busy}\n\n");
             let _ = stream.flush();
             thread::sleep(std::time::Duration::from_millis(1500));
+        }
+        if script.as_deref() == Some("SSE-DISCARD") {
+            thread::sleep(std::time::Duration::from_millis(150));
+            for event in [
+                serde_json::json!({"seq":2,"time":2.0,"type":"text_delta","session_id":"s1",
+                    "data":{"type":"text_delta","text":"partial answer that is discarded"},"id":null}),
+                serde_json::json!({"seq":3,"time":2.1,"type":"reasoning_delta","session_id":"s1",
+                    "data":{"type":"reasoning_delta","text":"discarded thinking"},"id":null}),
+                serde_json::json!({"seq":4,"time":2.2,"type":"tool_call_started","session_id":"s1",
+                    "data":{"type":"tool_call_started","id":"c1","name":"read"},"id":null}),
+            ] {
+                let _ = write!(stream, "event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap());
+                let _ = stream.flush();
+            }
+            let event = serde_json::json!({"seq":5,"time":2.3,"type":"retry_scheduled","session_id":"s1",
+                "data":{"attempt":2,"max_attempts":3,"delay":4.0,"phase":"retry_response","discarded":true,
+                    "reason":"connection closed"},"id":null});
+            let _ = write!(stream, "event: retry_scheduled\ndata: {event}\n\n");
+            let _ = stream.flush();
+            thread::sleep(std::time::Duration::from_millis(6000));
         }
         if scripted {
             // One live-only delta, then hold the connection open: no assistant `message.added` follows.
@@ -7322,6 +7361,40 @@ fn a_failed_turn_shows_retry_exhausted_with_the_history() {
         Some(r#"[{"t":1.5,"type":"tap","key":"retry-notices"}]"#), "2.4");
     assert!(detail.keyed("retry-history"), "the history dialog is missing: {:?}", detail.texts());
     assert!(detail.texts().contains(&"Provider retry history"), "{:?}", detail.texts());
+}
+
+#[test]
+fn a_discarded_retry_clears_the_partial_and_shows_the_notice() {
+    let script = r#"[{"t":0.4,"type":"tap","key":"composer"},{"t":0.6,"type":"type","text":"hello from the test"},{"t":0.9,"type":"key","name":"Enter"}]"#;
+    let r = run_client_at(
+        "alerts-retry-discarded",
+        "1200x800",
+        Some("s1"),
+        Some(script),
+        "5.0",
+        fake_core(retry_discard_body),
+    );
+    assert!(r.keyed("retry-notices"), "the retry notice is missing: {:?}", r.texts());
+    assert!(
+        r.texts().iter().any(|t| t.contains("The response broke off. It was discarded and the request is being sent again.")),
+        "{:?}",
+        r.texts()
+    );
+    assert!(
+        r.texts().iter().any(|t| t.contains("provider retry 2/3 in 4.0s")),
+        "{:?}",
+        r.texts()
+    );
+    assert!(
+        !r.texts().iter().any(|t| t.contains("partial answer that is discarded")),
+        "the discarded text is gone: {:?}",
+        r.texts()
+    );
+    assert!(
+        !r.texts().iter().any(|t| t.contains("discarded thinking")),
+        "the discarded reasoning is gone: {:?}",
+        r.texts()
+    );
 }
 
 fn right_info_body(path: &str, d: &Deleted) -> Option<String> {

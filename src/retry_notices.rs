@@ -64,9 +64,13 @@ pub fn notices(turns: &[Turn], scratch: &[Value]) -> Vec<RetryNotice> {
             }
             "retry_scheduled" => {
                 let delay = data.get("delay").and_then(Value::as_f64).map(|d| crate::fmt::duration(d)).unwrap_or_else(|| "?".into());
-                out.push(base(format!("provider retry {}/{} in {delay}",
+                let retry = format!("provider retry {}/{} in {delay}",
                     data.get("attempt").and_then(Value::as_u64).map_or_else(String::new, |n| n.to_string()),
-                    data.get("max_attempts").and_then(Value::as_u64).map_or_else(String::new, |n| n.to_string())), reason, false));
+                    data.get("max_attempts").and_then(Value::as_u64).map_or_else(String::new, |n| n.to_string()));
+                let text = if data.get("discarded").and_then(Value::as_bool) == Some(true) {
+                    format!("The response broke off. It was discarded and the request is being sent again. · {retry}")
+                } else { retry };
+                out.push(base(text, reason, false));
             }
             "retry_started" => out.push(base(format!("provider retry started (attempt {})",
                 data.get("attempt").and_then(Value::as_u64).map_or_else(String::new, |n| n.to_string())), None, false)),

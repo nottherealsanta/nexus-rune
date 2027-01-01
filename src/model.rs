@@ -913,6 +913,9 @@ impl Model {
             }
             "turn.recovered" => if let Some(sid) = &sid { self.running.remove(sid); self.streaming.remove(sid); },
             "retry_scheduled" | "retry_started" | "retry_exhausted" => {
+                if ty == "retry_scheduled" && d.get("discarded").and_then(Value::as_bool) == Some(true) {
+                    if let Some(sid) = &sid { self.streaming.remove(sid); }
+                }
                 if let Some(v) = self.view.as_mut().filter(|v| Some(v.session_id.as_str()) == sid.as_deref()) {
                     v.retries.push(e.clone());
                 }
@@ -1755,5 +1758,45 @@ mod tests {
         assert_eq!(ses.user_handoff().unwrap().id, "hnd_other", "the other session's run is untouched");
         assert!(!ses.user_handoff().unwrap().stopping, "the other session keeps running");
         assert!(ses.stopped_handoffs.is_empty());
+    }
+
+    #[test]
+    fn discarded_retry_clears_streamed_state_and_keeps_the_notice() {
+        let mut m = Model::default();
+        m.apply_snapshot(&snap());
+        m.select(Some("s1".into()));
+        m.apply(&json!({"type":"text_delta","session_id":"s1","data":{"text":"partial"}}));
+        m.apply(&json!({"type":"reasoning_delta","session_id":"s1","data":{"text":"thinking"}}));
+        m.apply(&json!({"type":"tool_call_started","session_id":"s1","data":{"id":"c1","name":"read"}}));
+        m.apply(&json!({"type":"tool_args_delta","session_id":"s1","data":{"id":"c1","delta":"{}"}}));
+        assert_eq!(m.streaming["s1"].text, "partial");
+        assert_eq!(m.streaming["s1"].reasoning, "thinking");
+        assert_eq!(m.streaming["s1"].tools.len(), 1);
+        m.apply(&json!({"id":40,"time":2.0,"type":"retry_scheduled","session_id":"s1",
+            "data":{"attempt":2,"max_attempts":3,"delay":1.5,"phase":"retry_response","discarded":true,"reason":"broken"}}));
+        assert!(!m.streaming.contains_key("s1"), "discarded streamed text, reasoning and tool call");
+        let v = m.view.as_ref().unwrap();
+        let notice = crate::retry_notices::notices(&v.turns, &v.retries).pop().unwrap();
+        assert!(notice.text.starts_with("The response broke off. It was discarded and the request is being sent again."), "{}", notice.text);
+        assert!(notice.text.contains("provider retry 2/3 in 1.5s"), "{}", notice.text);
+        m.apply(&json!({"type":"retry_started","session_id":"s1","data":{"attempt":2}}));
+        m.apply(&json!({"type":"text_delta","session_id":"s1","data":{"text":"fresh"}}));
+        assert_eq!(m.streaming["s1"].text, "fresh");
+        assert_eq!(m.streaming["s1"].reasoning, "");
+        assert!(m.streaming["s1"].tools.is_empty());
+    }
+
+    #[test]
+    fn retry_without_discarded_keeps_streamed_state() {
+        let mut m = Model::default();
+        m.apply_snapshot(&snap());
+        m.select(Some("s1".into()));
+        m.apply(&json!({"type":"text_delta","session_id":"s1","data":{"text":"keep"}}));
+        m.apply(&json!({"type":"reasoning_delta","session_id":"s1","data":{"text":"thought"}}));
+        m.apply(&json!({"type":"tool_call_started","session_id":"s1","data":{"id":"c1","name":"read"}}));
+        m.apply(&json!({"type":"retry_scheduled","session_id":"s1","data":{"attempt":2,"max_attempts":3,"delay":1.5,"phase":"retry_response"}}));
+        assert_eq!(m.streaming["s1"].text, "keep");
+        assert_eq!(m.streaming["s1"].reasoning, "thought");
+        assert_eq!(m.streaming["s1"].tools.len(), 1);
     }
 }
