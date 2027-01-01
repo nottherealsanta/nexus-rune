@@ -286,7 +286,7 @@ const IMPLEMENTED: &[&str] = &[
     "files.new_file", "files.new_folder", "files.rename", "files.delete", "files.refresh", "files.toggle_ignored", "files.root_toggle",
     "files.duplicate", "copy.file_relative_path", "files.collapse_all", "files.open_terminal", "files.open_folder", "files.remove_folder",
     "layout.open_to_side",
-    "session.resources", "session.subagents", "session.btw", "automations.open", "schedule.open", "scheduled.open",
+    "session.resources", "session.subagents", "session.btw", "board.open", "automations.open", "schedule.open", "scheduled.open",
     "turn.fold_all_but_last", "nav.back", "nav.root", "layout.split_right", "layout.split_down", "layout.group_close",
     "layout.join_right", "layout.join_down",
     "layout.focus_left", "layout.focus_right", "layout.focus_up", "layout.focus_down", "layout.move_left", "layout.move_right",
@@ -581,6 +581,10 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
             crate::resources::open_chip(s, crate::resources::Kind::Subagents);
         },
         "session.btw" => s.notice = Some("Usage: /btw your question".into()),
+        "board.open" => {
+            crate::board::open(s);
+            tx.focus_when_shown("board-list", true);
+        }
         "automations.open" => crate::automations::open(s),
         "schedule.open" => crate::schedule::open(s, tx),
         "scheduled.open" => crate::scheduled::open(s),

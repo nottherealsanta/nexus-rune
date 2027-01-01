@@ -340,6 +340,13 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
                 .child(group_box(s, s.layout.focus_id(), k, t, dark, w, &mut layer)))
     } else if s.centre == app::Centre::Settings {
         crate::settings::page_view(s, k, t, (w, h), inset, &mut layer)
+    } else if s.centre == app::Centre::Board {
+        let mut body = row().key("body").w_full().grow(1.0).min_h(0.0)
+            .child(rail(s, k, t, dark, &mut layer).key("rail"));
+        body = body.child(crate::board::page(s, t, w - RAIL_W, h - TOP_H));
+        col().w_full().h_full().fill(t.canvas)
+            .child(top_bar(s, t, dark, inset, w).key("top"))
+            .child(body)
     } else {
         let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark, &mut layer).key("rail"));
         if s.left_open { body = body.child(left_sidebar(s, k, t, dark, w).key("left")); }
@@ -654,7 +661,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     let minute = (s.now / 60.0) as i64;
     let hovered_open = s.rail_hover.open.clone();
     let usage_open = s.usage_hover.open;
-    let mut rail_body = memo("rail", (m.version, s.project.clone(), s.general, s.left_open, minute, dark, s.centre, hovered_open.clone(), usage_open, s.project_rail_focused, s.session_list_focused, s.focused_rail_project.clone()), || {
+    let mut rail_body = memo("rail", (m.version, s.project.clone(), s.general, s.left_open, minute, dark, (s.centre, s.board.needs_count), hovered_open.clone(), usage_open, s.project_rail_focused, s.session_list_focused, s.focused_rail_project.clone()), || {
         let marks = m.project_marks();
         let mut tiles = col().w_full().pb(8.0);
         let order: Vec<String> = m.ordered_projects().iter().map(|p| p.id.clone()).collect();
@@ -780,6 +787,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
             .child(col().key("foot").w_full().pb(8.0)
                 .children((s.rail_automations > 0).then(|| foot(&ic::REFRESH, "Automations", "automations.open", false, true)))
                 .children((!s.rail_scheduled.is_empty()).then(|| foot(&ic::CLOCK, "Scheduled messages", "scheduled.open", false, true)))
+                .child(crate::board::rail_button(s, t, s.centre == app::Centre::Board))
                 .child(foot(&ic::MIC, "Recorder", "recorder.open", false, true))
                 .child(usage_btn)
                 .child(foot(&ic::PLUS, "Add project", "project.add", false, true))

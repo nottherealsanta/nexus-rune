@@ -2819,6 +2819,141 @@ fn run_client_at(name: &str, size: &str, session: Option<&str>, script: Option<&
     Run { elements, log, stderr }
 }
 
+/// The ticket board fixture (`interface/scenarios/tickets.json`), plus extra Done tickets so the
+/// 20-item limit and Show all are visible in screenshots.
+fn board_body(path: &str, d: &Deleted) -> Option<String> {
+    use serde_json::{Value, json};
+    if path.split('?').next() == Some("/api/ticket") {
+        let fixture: Value = serde_json::from_str(
+            nexus_interface::scenarios::get("tickets").expect("tickets scenario"),
+        )
+        .unwrap();
+        let mut list = fixture["tickets"].as_array().unwrap().clone();
+        for i in 0..25 {
+            list.push(json!({
+                "id": format!("GEN-{}", 100 + i), "title": format!("Finished ticket report {i}"), "project_id": null, "project_name": null,
+                "status": "done", "needs_you": null, "now": "Merged and documented.", "checks": {"done": 1, "total": 1},
+                "session": null, "worktree": null, "branch": null, "plan": null, "agent": null, "model": null,
+                "effort": null, "run_in": "checkout", "created": 1798000000.0 + i as f64,
+                "updated": 1798900000.0 + i as f64, "done_at": 1798900000.0 + i as f64, "revision": "r", "error": null
+            }));
+            list.push(json!({
+                "id": format!("NEX-{}", 200 + i), "title": format!("Finished nexus ticket {i}"), "project_id": "p1", "project_name": "nexus",
+                "status": "done", "needs_you": null, "now": "Merged and documented.", "checks": {"done": 1, "total": 1},
+                "session": null, "worktree": null, "branch": null, "plan": null, "agent": null, "model": null,
+                "effort": null, "run_in": "checkout", "created": 1798000000.0 + i as f64,
+                "updated": 1798900100.0 + i as f64, "done_at": 1798900100.0 + i as f64, "revision": "r", "error": null
+            }));
+        }
+        if let Some(project) = path
+            .split_once('?')
+            .and_then(|(_, q)| q.strip_prefix("project="))
+        {
+            list.retain(|t| t["project_id"].as_str() == Some(project));
+        }
+        return Some(json!({"tickets": list}).to_string());
+    }
+    body(path, d)
+}
+
+#[test]
+fn board_shows_tickets_and_captures_the_screenshots() {
+    let open = r#"[{"t":1.4,"type":"tap","key":"Board"}]"#;
+    let all =
+        r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.8,"type":"tap","key":"board-scope-all"}]"#;
+    for size in ["1440x900", "1024x800"] {
+        let tag = if size.starts_with("1440") {
+            "1440"
+        } else {
+            "1024"
+        };
+        for theme in ["light", "dark"] {
+            let project_name = format!("board-project-{tag}-{theme}");
+            let r = run_client_at(
+                &project_name,
+                size,
+                Some("s1"),
+                Some(open),
+                "2.8",
+                fake_core(board_body),
+            );
+            assert!(r.keyed("board-page"), "{project_name}: {:?}", r.texts());
+            for want in [
+                "To do",
+                "In progress",
+                "Done",
+                "Faster session search",
+                "Needs you",
+                "Running",
+                "line 7: frontmatter has no closing ---",
+                "Show all",
+            ] {
+                assert!(
+                    r.texts().contains(&want),
+                    "{project_name}: missing {want:?}: {:?}",
+                    r.texts()
+                );
+            }
+            assert!(
+                r.keyed("board-card-NEX-3")
+                    && r.keyed("board-card-NEX-1")
+                    && r.keyed("board-card-NEX-5")
+            );
+            assert!(
+                !r.keyed("board-card-SRC-4"),
+                "{project_name}: another project's ticket in this-project scope"
+            );
+            assert!(
+                !r.keyed("board-card-GEN-1"),
+                "{project_name}: global ticket in this-project scope"
+            );
+            assert!(
+                r.log.iter().any(|l| l == "GET /api/ticket?project=p1"),
+                "{project_name}: {:?}",
+                r.log
+            );
+            let y = |id: &str| {
+                el_with_key(&r, id)
+                    .and_then(|e| e["rect"][1].as_f64())
+                    .unwrap_or(f64::MAX)
+            };
+            assert!(
+                y("board-card-NEX-3") < y("board-card-NEX-1"),
+                "{project_name}: longest wait is not on top"
+            );
+            assert!(
+                y("board-card-NEX-1") < y("board-card-NEX-2")
+                    && y("board-card-NEX-2") < y("board-card-NEX-5"),
+                "{project_name}: needs-you order wrong"
+            );
+
+            let all_name = format!("board-all-{tag}-{theme}");
+            let a = run_client_at(
+                &all_name,
+                size,
+                Some("s1"),
+                Some(all),
+                "3.2",
+                fake_core(board_body),
+            );
+            assert!(a.keyed("board-page"), "{all_name}: {:?}", a.texts());
+            for want in ["NEX-1 · nexus", "SRC-4 · search", "GEN-1 · Global"] {
+                assert!(
+                    a.texts().contains(&want),
+                    "{all_name}: missing project name {want:?}: {:?}",
+                    a.texts()
+                );
+            }
+            assert!(a.keyed("board-card-SRC-4") && a.keyed("board-card-GEN-1"));
+            assert!(
+                a.log.iter().any(|l| l == "GET /api/ticket"),
+                "{all_name}: {:?}",
+                a.log
+            );
+        }
+    }
+}
+
 fn resume_body(path: &str, d: &Deleted) -> Option<String> {
     use serde_json::{Value, json};
     let root = || serde_json::from_str::<Value>(SESSION.replace("\"archived\":false", "\"archived\":true").as_str()).unwrap();
