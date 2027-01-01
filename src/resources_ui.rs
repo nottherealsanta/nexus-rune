@@ -373,10 +373,9 @@ fn shared_detail(s: &State, e: &SharedEntry) -> String {
     parts.join(" · ")
 }
 
-fn shared_panel(s: &State, k: &Kit, t: &Tokens, e: &SharedEntry) -> El {
+fn shared_panel(s: &State, t: &Tokens, e: &SharedEntry) -> El {
     let mut body = col().w_full().gap(6.0);
     body = body.child(row().w_full().gap(10.0).center_y().key("resource-shared-detail-head")
-        .child(mark(k, t, "idle", t.faint))
         .child(text(e.name.clone()).font(BASE_MED).color(t.text).truncate().shrink().min_w(0.0))
         .child(el().grow(1.0))
         .child(text(e.kind.clone()).font(META).color(t.muted).shrink()));
@@ -500,7 +499,7 @@ fn details(s: &State, k: &Kit, t: &Tokens, v: &View, index: usize, compact: bool
         block = block.child(kernel_panel(s, k, t, kern));
     } else if index >= v.kernels.len() && index < v.kernels.len() + v.shared.len() {
         let shared = v.shared.get(index - v.kernels.len())?;
-        block = block.child(shared_panel(s, k, t, shared));
+        block = block.child(shared_panel(s, t, shared));
     } else if index >= v.kernels.len() + v.shared.len() && index < v.kernels.len() + v.shared.len() + v.jobs.len() {
         let job = v.jobs.get(index - v.kernels.len() - v.shared.len())?;
         for (label, value, mono) in job_fields(s, job) { block = block.child(field_row(&label, &value, mono, t)); }
@@ -570,8 +569,9 @@ fn rows(s: &State, k: &Kit, t: &Tokens, kind: Kind, selected: usize, v: &View, c
     for (i, shared) in v.shared.iter().enumerate() {
         let index = v.kernels.len() + i;
         let id = shared.name.clone();
+        // Data has no state, so the mark column stays empty and the titles keep one edge.
         let mut r = entry(format!("resource-shared-{id}"), format!("Shared data {id}"), index == selected, t, compact)
-            .child(mark(k, t, "idle", t.faint))
+            .child(el().w(18.0).shrink())
             .child(two_line(
                 text(id).font(BASE).color(t.text).truncate().shrink().min_w(0.0),
                 detail_text(shared_detail(s, shared), t.muted),
