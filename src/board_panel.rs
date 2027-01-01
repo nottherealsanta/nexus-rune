@@ -1389,6 +1389,7 @@ pub fn view(s: &State, k: &Kit, t: &Tokens, _h: f32, layer: &mut Vec<El>) -> El 
         .grow(1.0)
         .min_h(0.0)
         .scroll(rune::ScrollSpec::default())
+        .maintain_visible_content_position(rune::MaintainVisibleContentPosition::new())
         .px(16.0)
         .py(14.0)
         .child(content)

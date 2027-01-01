@@ -432,11 +432,12 @@ fn a_409_reloads_the_ticket_keeps_the_text_and_says_it_changed() {
 fn a_ticket_updated_event_refetches_and_keeps_the_draft_and_choice() {
     let more = r#",{"t":2.7,"type":"tap","key":"board-panel-option-NEX-1-2"},
         {"t":2.9,"type":"tap","key":"board-panel-input-NEX-1"},
-        {"t":3.0,"type":"type","text":"draft survives"}"#;
+        {"t":3.0,"type":"type","text":"draft survives"},
+        {"t":5.0,"type":"type","text":" after"}"#;
     let r = run("event", "1440x900", "light", &open_script("NEX-1", more), "6.2", Scenario { event_ms: Some(4200), ..Default::default() });
     assert!(r.count("GET", "/api/ticket/NEX-1") >= 2, "the event refetched the open ticket: {:?}", r.requests.iter().map(|r| &r.0).collect::<Vec<_>>());
     assert!(r.has_text("Updated while the panel was open."), "{:?}", r.texts);
-    assert!(r.has_text("draft survives"), "the typed text stays: {:?}", r.texts);
+    assert!(r.has_text("draft survives after"), "the answer box keeps focus and text: {:?}", r.texts);
     let chosen = r.el("board-panel-option-NEX-1-2").cloned();
     let other = r.el("board-panel-option-NEX-1-1").cloned();
     assert!(chosen.is_some() && other.is_some(), "the options stay");
@@ -515,6 +516,40 @@ fn comment_and_move_and_delete_use_their_routes() {
     assert!(r.asked("DELETE", "/api/ticket/NEX-1"));
     assert!(!r.keyed("board-panel"), "deleted ticket closes the panel");
     assert!(r.keyed("board-page"));
+}
+
+#[test]
+fn comment_box_takes_focus_after_the_panel_scrolls() {
+    let scroll = r#",{"t":3.0,"type":"scroll","x":1000,"y":500,"dy":-620,"dur":0.2}"#;
+    let pre = run(
+        "comment-scroll-probe",
+        "1200x900",
+        "dark",
+        &open_script("NEX-1", scroll),
+        "3.8",
+        Scenario::default(),
+    );
+    let rect = pre.rect("board-panel-comment-NEX-1");
+    let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+    let more = format!(
+        r#"{scroll},{{"t":4.8,"type":"tap","x":{x},"y":{y}}},
+        {{"t":5.1,"type":"type","text":"After scroll"}},
+        {{"t":6.8,"type":"tap","key":"board-panel-comment-button"}}"#
+    );
+    let r = run(
+        "comment-scrolled",
+        "1200x900",
+        "dark",
+        &open_script("NEX-1", &more),
+        "7.6",
+        Scenario { event_ms: Some(4200), ..Default::default() },
+    );
+    assert_eq!(
+        r.body("POST", "/api/ticket/NEX-1/comment"),
+        json!({"text": "After scroll"}),
+        "the comment box took the text after scrolling: {:?}",
+        r.texts
+    );
 }
 
 #[test]
