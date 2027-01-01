@@ -411,9 +411,12 @@ fn card(s: &State, t: &Tokens, v: &Value) -> El {
         .role("button")
         .label(label)
         .child(body_col)
+        .focusable(true)
+        .no_focus_ring()
+        .focus_selected(selected)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.board.selected = Some(id_owned.clone());
-            tx.focus("board-list", true);
+            tx.focus("board-list", tx.by_keys());
             s.model.bump();
         });
     if selected {
@@ -491,7 +494,7 @@ pub fn page(s: &State, t: &Tokens, _w: f32, _h: f32) -> El {
             )
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 set_all(s, all);
-                tx.focus("board-list", true);
+                tx.focus("board-list", tx.by_keys());
             });
         b = if on {
             b.fill(t.row_selected)
@@ -592,6 +595,7 @@ pub fn page(s: &State, t: &Tokens, _w: f32, _h: f32) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .focusable(true)
+                .no_focus_ring()
                 .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| key(s, ev, tx)),
         )
 }
