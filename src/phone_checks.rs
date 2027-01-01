@@ -137,7 +137,7 @@ fn swipe(rt: &mut Rt, from: (f32, f32), to: (f32, f32)) {
 
 #[test]
 fn a_reorder_between_press_and_release_never_opens_or_approves_another_session() {
-    for target in ["allow-btn", "open-btn", "open"] {
+    for target in ["allow-btn", "deny-btn", "open"] {
         let seen = fake_core();
         let tag = format!("reorder-{target}-");
         let (two, three) = (format!("{tag}2"), format!("{tag}3"));

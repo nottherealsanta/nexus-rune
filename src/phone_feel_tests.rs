@@ -116,6 +116,8 @@ fn a_drag_follows_the_finger_without_rebuilding_and_cancels_below_the_distance()
     assert!((x(&rt) - 100.0).abs() < 1.0, "{}", x(&rt));
     let under = rect(&rt, "phone-under").expect("previous page")[0];
     assert!((under - (100.0 / 390.0 - 1.0) * 0.3 * 390.0).abs() < 1.0, "{under}");
+    // The page underneath mounts its rows over a few frames; the drag itself then builds nothing.
+    rest(&mut rt, 105.0);
     let commits = rt.stats.commits;
     for i in 1..=8 { touch(&mut rt, TouchPhase::Moved, (105.0 + 5.0 * i as f32, 400.0)); rt.frame(DT); assert!((x(&rt) - (100.0 + 5.0 * i as f32)).abs() < 1.0); }
     assert_eq!(rt.stats.commits, commits, "the drag rebuilt the view");
@@ -279,6 +281,8 @@ fn a_conversation_keeps_its_place_across_files() {
     frames(&mut rt, 600);
     let line = |rt: &Rt| rt.elements().into_iter().find(|e| e.text.as_deref() == Some("message number 24")).expect("row").rect[1];
     let was = line(&rt);
+    tap_key(&mut rt, "session-menu");
+    frames(&mut rt, 60);
     tap_key(&mut rt, "files");
     settle(&mut rt);
     tap_key(&mut rt, "back");

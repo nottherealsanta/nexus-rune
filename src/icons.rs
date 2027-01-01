@@ -20,6 +20,7 @@ icons! {
     ARROW_UP = "arrow-up",
     ASK = "ask",
     BELL = "bell",
+    BOARD = "board",
     BRANCH = "branch",
     WORKTREE = "worktree",
     CHEVRON_DOWN = "chevron-down",

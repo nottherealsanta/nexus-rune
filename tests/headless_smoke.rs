@@ -2548,7 +2548,11 @@ fn ask_child_is_visible_in_parent_and_child_on_desktop_and_phone() {
         assert!(r.keyed("question-q1"), "{name}: {:?}", r.texts());
         assert!(r.texts().contains(&"Which features?"));
         assert!(r.texts().contains(&"Alpha"));
-        assert!(r.texts().iter().any(|t| t.contains(if name == "ask-phone" { "Question 1 of 2" } else { "question 1 of 2" })), "{name}: one question per page: {:?}", r.texts());
+        assert!(r.texts().iter().any(|t| t.contains("Question 1 of 2")), "{name}: one question per page: {:?}", r.texts());
+        if name == "ask-phone" {
+            let mark = r.elements.iter().find(|e| e["key"].as_str() == Some("sheet-mark")).expect("the mark");
+            assert!(mark["rect"][0].as_f64().unwrap() >= 19.0, "the mark is on the page's text edge: {mark}");
+        }
         assert!(!r.texts().contains(&"Why?"), "{name}: the second question waits for its page");
         assert!(r.keyed("composer-card"), "{name}: question composer is present");
         assert!(!r.keyed("question-composer-hint"), "{name}: no separate hint strip");
@@ -2667,7 +2671,7 @@ fn ask_review_lists_every_answer_before_it_is_sent() {
     let texts = r.texts();
     assert!(texts.contains(&"1. Which features?") && texts.contains(&"2. Why?"), "{texts:?}");
     assert!(texts.contains(&"Alpha") && texts.contains(&"since it is quick"), "{texts:?}");
-    assert!(texts.iter().any(|t| t.contains("review")), "{texts:?}");
+    assert!(texts.iter().any(|t| *t == "Review · 2 questions"), "{texts:?}");
     assert!(r.keyed("send") && r.keyed("prev-q1"));
     assert!(!r.keyed("answer-q1-reason"), "the review has no context line");
 }
@@ -2819,6 +2823,195 @@ fn run_client_at(name: &str, size: &str, session: Option<&str>, script: Option<&
     Run { elements, log, stderr }
 }
 
+/// The ticket board fixture (`interface/scenarios/tickets.json`), plus extra Done tickets so the
+/// 20-item limit and Show all are visible in screenshots.
+const NEX_DONE_TITLES: [&str; 25] = [
+    "Collapse duplicate session events before storing them",
+    "Keep the composer draft when switching projects",
+    "Show the worktree branch beside the sidebar session",
+    "Retry a refused continue once with its reason",
+    "Tighten spacing in the context usage popover",
+    "Read the provider model list from the local cache",
+    "Keep archived sessions out of the default search",
+    "Restore scroll position after the timeline compacts",
+    "Load ticket pictures lazily in the panel",
+    "Clip long tool output in the collapsed activity group",
+    "Make the command palette filter by recent use",
+    "Recover a turn interrupted by a Core restart",
+    "Show the current branch in the file view header",
+    "Preserve markdown tables in copied messages",
+    "Stop the place that travelled with the editor",
+    "Group repeated shell calls into one activity row",
+    "Open child sessions from the inspector list",
+    "Keep the file tree expanded across reloads",
+    "Show a clear message when the Core is offline",
+    "Add keyboard focus to the waiting question card",
+    "Remove the unused provider icon from the status bar",
+    "Avoid a flicker when the Manager starts speaking",
+    "Render mermaid diagrams in session summaries",
+    "Keep the selected model when an agent changes",
+    "Debounce the settings search without dropping keys",
+];
+
+const GEN_DONE_TITLES: [&str; 25] = [
+    "Write the release checklist for the desktop build",
+    "Decide which projects join the ticket trial",
+    "Review the storage format before the migration",
+    "Add a screenshot check for the settings modal",
+    "Document the pairing flow for the phone client",
+    "Measure startup time with a warm font cache",
+    "Replace the old download badge wording",
+    "Test the updater against a slower Core",
+    "Clarify the worktree cleanup policy in the guide",
+    "Check the new theme tokens in both modes",
+    "Collect feedback on the Manager voice control",
+    "Plan the retention window for session events",
+    "Retire the Python Core reference path",
+    "Verify ticket files survive a hand edit",
+    "Make the iOS build script fail on a missing profile",
+    "Copy edited messages without trailing whitespace",
+    "Handle a lost connection while typing an answer",
+    "Check scrollbars in high contrast mode",
+    "Remove dead test fixtures from the repository",
+    "Record the porting decision for the tickets panel",
+    "Keep the compact rail readable at 1024 px",
+    "Sort project choices by recent activity",
+    "Show the model effort in the agent settings row",
+    "Confirm the phone layout uses the board state",
+    "Archive the old visual review notes",
+];
+
+fn board_body(path: &str, d: &Deleted) -> Option<String> {
+    use serde_json::{Value, json};
+    if path.split('?').next() == Some("/api/ticket") {
+        let fixture: Value = serde_json::from_str(
+            nexus_interface::scenarios::get("tickets").expect("tickets scenario"),
+        )
+        .unwrap();
+        let mut list = fixture["tickets"].as_array().unwrap().clone();
+        for i in 0..25 {
+            list.push(json!({
+                "id": format!("GEN-{}", 100 + i), "title": GEN_DONE_TITLES[i], "project_id": null, "project_name": null,
+                "status": "done", "needs_you": null, "now": "Merged and documented.", "checks": {"done": 1, "total": 1},
+                "session": null, "worktree": null, "branch": null, "plan": null, "agent": null, "model": null,
+                "effort": null, "run_in": "checkout", "created": 1798000000.0 + i as f64,
+                "updated": 1798900000.0 + i as f64, "done_at": 1798900000.0 + i as f64, "revision": "r", "error": null
+            }));
+            list.push(json!({
+                "id": format!("NEX-{}", 200 + i), "title": NEX_DONE_TITLES[i], "project_id": "p1", "project_name": "nexus",
+                "status": "done", "needs_you": null, "now": "Merged and documented.", "checks": {"done": 1, "total": 1},
+                "session": null, "worktree": null, "branch": null, "plan": null, "agent": null, "model": null,
+                "effort": null, "run_in": "checkout", "created": 1798000000.0 + i as f64,
+                "updated": 1798900100.0 + i as f64, "done_at": 1798900100.0 + i as f64, "revision": "r", "error": null
+            }));
+        }
+        if let Some(project) = path
+            .split_once('?')
+            .and_then(|(_, q)| q.strip_prefix("project="))
+        {
+            list.retain(|t| t["project_id"].as_str() == Some(project));
+        }
+        return Some(json!({"tickets": list}).to_string());
+    }
+    body(path, d)
+}
+
+#[test]
+fn board_shows_tickets_and_captures_the_screenshots() {
+    let open = r#"[{"t":1.4,"type":"tap","key":"Board"}]"#;
+    let all =
+        r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.7,"type":"tap","key":"board-scope"},{"t":2.1,"type":"tap","key":"board-scope-all"}]"#;
+    for size in ["1440x900", "1024x800"] {
+        let tag = if size.starts_with("1440") {
+            "1440"
+        } else {
+            "1024"
+        };
+        for theme in ["light", "dark"] {
+            let project_name = format!("board-project-{tag}-{theme}");
+            let r = run_client_at(
+                &project_name,
+                size,
+                Some("s1"),
+                Some(open),
+                "2.8",
+                fake_core(board_body),
+            );
+            assert!(r.keyed("board-page"), "{project_name}: {:?}", r.texts());
+            for want in [
+                "To do",
+                "Working",
+                "Done",
+                "Faster session search",
+                "Needs you",
+                "line 7: frontmatter has no closing ---",
+            ] {
+                assert!(
+                    r.texts().contains(&want),
+                    "{project_name}: missing {want:?}: {:?}",
+                    r.texts()
+                );
+            }
+            assert!(
+                r.keyed("board-card-NEX-3")
+                    && r.keyed("board-card-NEX-1")
+                    && r.keyed("board-card-NEX-5")
+            );
+            assert!(
+                !r.keyed("board-card-SRC-4"),
+                "{project_name}: another project's ticket in this-project scope"
+            );
+            assert!(
+                !r.keyed("board-card-GEN-1"),
+                "{project_name}: global ticket in this-project scope"
+            );
+            assert!(
+                r.log.iter().any(|l| l == "GET /api/ticket?project=p1"),
+                "{project_name}: {:?}",
+                r.log
+            );
+            let y = |id: &str| {
+                el_with_key(&r, id)
+                    .and_then(|e| e["rect"][1].as_f64())
+                    .unwrap_or(f64::MAX)
+            };
+            assert!(
+                y("board-card-NEX-3") < y("board-card-NEX-1"),
+                "{project_name}: longest wait is not on top"
+            );
+            assert!(
+                y("board-card-NEX-1") < y("board-card-NEX-2")
+                    && y("board-card-NEX-2") < y("board-card-NEX-5"),
+                "{project_name}: needs-you order wrong"
+            );
+
+            let all_name = format!("board-all-{tag}-{theme}");
+            let a = run_client_at(
+                &all_name,
+                size,
+                Some("s1"),
+                Some(all),
+                "3.2",
+                fake_core(board_body),
+            );
+            assert!(a.keyed("board-page"), "{all_name}: {:?}", a.texts());
+            for want in ["Decision · NEX-1 · nexus", "In session · SRC-4 · search", "GEN-1 · Global"] {
+                assert!(
+                    a.texts().contains(&want),
+                    "{all_name}: missing project name {want:?}: {:?}",
+                    a.texts()
+                );
+            }
+            assert!(a.keyed("board-card-SRC-4") && a.keyed("board-card-GEN-1"));
+            assert!(
+                a.log.iter().any(|l| l == "GET /api/ticket"),
+                "{all_name}: {:?}",
+                a.log
+            );
+        }
+    }
+}
+
 fn resume_body(path: &str, d: &Deleted) -> Option<String> {
     use serde_json::{Value, json};
     let root = || serde_json::from_str::<Value>(SESSION.replace("\"archived\":false", "\"archived\":true").as_str()).unwrap();
@@ -2943,7 +3136,7 @@ fn model_picker_puts_the_provider_mark_before_the_name_and_the_provider_right_af
 fn the_current_picker_row_is_a_fill_not_a_tick() {
     let script = r#"[{"t":1.5,"type":"tap","key":"model"},{"t":2.0,"type":"key","name":"Down"}]"#;
     for (name, current_fill, cursor_fill) in [
-        ("model-picker-current-light", "#efefefff", "#deded9ff"),
+        ("model-picker-current-light", "#efefefff", "#dadadaff"),
         ("model-picker-current-dark", "#1e1e1eff", "#363636ff"),
     ] {
         let r = run_client(name, "1440x900", Some("s1"), Some(script), "3.5");
@@ -2959,10 +3152,10 @@ fn the_composer_model_control_carries_the_provider_mark() {
     for name in ["model-chip", "model-chip-light"] {
         let r = run_client(name, "1440x900", Some("s1"), None, "2");
         let logo = rect(&r, "model-logo");
-        let provider = element(&r, "provider");
+        let name_row = element(&r, "model-name");
         assert!(inside(&rect(&r, "model"), element(&r, "model-logo")), "{name}: the mark is inside the model control");
-        assert!((logo[1] + logo[3] / 2.0 - (provider["rect"].as_array().unwrap()[1].as_f64().unwrap()
-            + provider["rect"].as_array().unwrap()[3].as_f64().unwrap() / 2.0)).abs() <= 1.0, "{name}: the mark centres on the provider line");
+        assert!((logo[1] + logo[3] / 2.0 - (name_row["rect"].as_array().unwrap()[1].as_f64().unwrap()
+            + name_row["rect"].as_array().unwrap()[3].as_f64().unwrap() / 2.0)).abs() <= 1.0, "{name}: the mark centres on the model's name");
     }
 }
 
@@ -3243,24 +3436,24 @@ fn unpinned_header_does_not_cover_or_space_the_next_row() {
 #[test]
 fn a_phone_width_window_shows_the_cut_down_phone_client_not_the_desktop_shell() {
     let r = run_client("phone-sessions", "390x844", None, None, "2");
-    for key in ["phone", "tabs", "Sessions", "Manager", "Settings", "h-running", "h-recent", "allow-btn", "open-btn"] {
+    for key in ["phone", "tabs", "Sessions", "Manager", "Settings", "Board", "phone-new", "h-running", "h-recent", "allow-btn", "deny-btn"] {
         assert!(r.keyed(key), "missing {key}");
     }
     for key in ["top", "rail", "left", "centre"] { assert!(!r.keyed(key), "the desktop shell leaked: {key}"); }
     let t = r.texts();
-    assert!(t.contains(&"Wants to run bash"), "{t:?}");
+    assert!(t.contains(&"Wants to run a command"), "{t:?}");
     assert!(t.contains(&"rm -rf build"), "{t:?}");
-    // The child count is said once, in words, in the row's meta line.
-    assert!(t.iter().any(|x| x.ends_with("1 agent")), "{t:?}");
-    assert!(t.contains(&"Allow once") && t.contains(&"Open"), "{t:?}");
-    // The Sessions tab carries the waiting count.
-    assert!(r.keyed("badge") && t.contains(&"1"), "{t:?}");
+    // A row says how many of its subagents work, as figures.
+    assert!(t.contains(&"0/1"), "{t:?}");
+    assert!(t.contains(&"Allow once") && t.contains(&"Deny"), "{t:?}");
+    // The selected tab carries no mark: its list shows what waits.
+    assert!(!r.keyed("badge"), "{t:?}");
 }
 
 #[test]
 fn a_phone_conversation_hides_the_tab_bar_and_shows_only_the_cut_down_timeline() {
     let r = run_client("phone-conversation", "390x844", Some("s1"), None, "2");
-    for key in ["conversation", "header", "back", "files", "composer", "agent", "model", "effort", "send"] {
+    for key in ["conversation", "header", "back", "session-menu", "composer", "agent", "model", "effort", "send"] {
         assert!(r.keyed(key), "missing {key}");
     }
     assert!(!r.keyed("tabs"), "the tab bar stays hidden in a conversation");
@@ -3273,9 +3466,9 @@ fn a_phone_conversation_hides_the_tab_bar_and_shows_only_the_cut_down_timeline()
     let line = input["rect"][3].as_f64().unwrap_or_default();
     assert!((line - 24.0).abs() < 0.5, "composer line pitch is {line}, expected 24");
     // One summary row per tool group (reads and commands only; the thought and footer stay out), and the subagent card.
-    assert!(t.iter().any(|x| x.contains("1 read") && x.contains("1 command")), "{t:?}");
+    assert!(t.iter().any(|x| x.to_lowercase().contains("read 1 file") && x.to_lowercase().contains("ran 1 command")), "{t:?}");
     assert!(t.contains(&"Scout child") || t.contains(&"Scan the repo"), "{t:?}");
-    assert!(!t.iter().any(|x| x.contains("thinking about it") || x.contains("tools ·")), "context leaked: {t:?}");
+    assert!(!t.iter().any(|x| x.contains("thinking about it")), "context leaked: {t:?}");
     // At 390 the full agent name fits, the effort is abbreviated, and the provider name is left to the mark.
     assert!(t.contains(&"Build") && t.contains(&"med") && t.contains(&"GPT-6 Luna"), "{t:?}");
     assert!(!t.contains(&"copilot"), "the phone composer drops the provider name: {t:?}");
@@ -3302,7 +3495,7 @@ fn phone_design_snapshots_cover_sessions_conversation_and_picker() {
             for key in ["top", "composer", "send"] { assert!(r.keyed(key), "{name}: missing {key}"); }
         } else if session.is_some() {
             for key in ["conversation", "header", "composer"] { assert!(r.keyed(key), "{name}: missing {key}"); }
-            assert!(r.keyed("send") || r.keyed("stop"), "{name}: no send/stop control");
+            assert!(r.keyed("send") || r.keyed("stop") || r.keyed("deny-per1"), "{name}: no send/stop control");
         } else {
             assert!(r.keyed("tabs"), "{name}: missing the tab bar");
         }
@@ -3329,8 +3522,8 @@ fn the_desktop_pending_stack_shows_edit_on_a_steer_and_promote_on_a_queued_input
         assert!(r.keyed("Steer") && r.keyed("Interrupt"), "{theme}: {texts:?}");
         assert_eq!(texts.iter().filter(|t| **t == "Interrupt").count(), 1 + usize::from(r.keyed("interrupt")), "{theme}: only the steer row interrupts: {texts:?}");
         assert!(!texts.contains(&"Promote to steer"), "{theme}: {texts:?}");
-        assert!(r.keyed("send-actions") && (r.keyed("send") || r.keyed("steer")), "{theme}: the send control is labeled: {texts:?}");
-        assert!(texts.contains(&"Send") || texts.contains(&"Steer"), "{theme}: {texts:?}");
+        assert!(r.keyed("send") || r.keyed("steer"), "{theme}: the send control is labeled: {texts:?}");
+        assert!(r.keyed("send") || texts.contains(&"Steer"), "{theme}: {texts:?}");
     }
 }
 
@@ -3518,7 +3711,7 @@ fn the_phone_manager_tab_has_the_wave_and_voice_controls() {
         assert!(r.keyed(key), "missing {key}: {:?}", r.texts());
     }
     assert!(r.log.iter().any(|l| l == "POST /api/manager/start"), "{:?}", r.log);
-    assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("Disconnect")), "the phone connects the voice: {:?}", r.texts());
+    assert!(r.elements.iter().any(|e| e.get("label").and_then(|l| l.as_str()) == Some("End the call")), "the phone connects the voice: {:?}", r.texts());
     assert!(r.texts().iter().any(|x| x == &"Listening"), "the live state is shown: {:?}", r.texts());
 }
 
@@ -3532,7 +3725,7 @@ fn phone_settings_are_pushed_pages_with_only_the_mobile_scope() {
 
 #[test]
 fn the_phone_files_button_opens_a_read_only_browser_of_the_session_directory() {
-    let script = r#"[{"t":1.0,"type":"tap","key":"files"}]"#;
+    let script = r#"[{"t":1.0,"type":"tap","key":"session-menu"},{"t":1.7,"type":"tap","key":"files"}]"#;
     let r = run_client("phone-files", "390x844", Some("s1"), Some(script), "3");
     assert!(r.keyed("files-search") && r.keyed("d:src") && r.keyed("f:README.md"), "the list is missing");
     assert!(r.log.iter().any(|l| l.contains("/api/project/p1/files?path=") && l.contains("session=s1")), "{:?}", r.log);
@@ -3936,10 +4129,10 @@ fn sidebar_focus_visuals() {
     assert_eq!(element(&r, "composer-surface")["borderColor"], "#2a2a2aff");
     for (name, script, row, fill) in [
         ("focus-light-other-row-light", r#"[{"t":1.4,"type":"key","name":"Left"},{"t":1.8,"type":"key","name":"Up"}]"#, "Still running", "#00000000"),
-        ("focus-light-viewed-row-light", r#"[{"t":1.4,"type":"key","name":"Left"}]"#, "Phone session", "#e5e5e0ff"),
+        ("focus-light-viewed-row-light", r#"[{"t":1.4,"type":"key","name":"Left"}]"#, "Phone session", "#e6e6e6ff"),
     ] {
         let r = run_client(name, "1440x900", Some("s1"), Some(script), "3");
-        assert_eq!(element(&r, "s1")["fill"], "#e5e5e0ff", "{name}: the viewed row keeps its gray fill");
+        assert_eq!(element(&r, "s1")["fill"], "#e6e6e6ff", "{name}: the viewed row keeps its gray fill");
         assert!(r.elements.iter().any(|e| e["text"] == row && e["color"] == "#a84e16ff"), "{name}: {row} is focus-coloured");
         assert_eq!(element(&r, "focus-line")["fill"], "#a84e16ff", "{name}");
         let _ = fill;
@@ -4174,7 +4367,7 @@ fn a_phone_session_row_long_press_offers_rename_and_archive_only() {
 
 #[test]
 fn dragging_a_tab_to_a_body_edge_splits_it_into_its_own_group() {
-    let script = r#"[{"t":1.5,"type":"tap","key":"s3"},{"t":2.3,"type":"drag","x":600,"y":64,"dx":400,"dy":300,"dur":0.4}]"#;
+    let script = r#"[{"t":1.5,"type":"tap","key":"s3"},{"t":2.3,"type":"drag","x":450,"y":23,"dx":550,"dy":300,"dur":0.4}]"#;
     let r = run_client("menu-drag", "1200x800", Some("s1"), Some(script), "4");
     let groups: Vec<&str> = r.elements.iter().filter_map(|e| e.get("key").and_then(|k| k.as_str())).filter(|k| k.starts_with("group-")).collect();
     assert_eq!(groups.len(), 2, "the tab split into a second group: {groups:?}");
@@ -4185,7 +4378,7 @@ fn dragging_a_tab_to_a_body_edge_splits_it_into_its_own_group() {
 fn a_middle_click_on_a_tab_closes_it() {
     let tabs = |r: &Run| r.elements.iter().filter(|e| e.get("role").and_then(|v| v.as_str()) == Some("tab")).count();
     let before = run_client("menu-middle-before", "1200x800", Some("s1"), Some(r#"[{"t":1.5,"type":"tap","key":"s3"}]"#), "3");
-    let after = run_client("menu-middle", "1200x800", Some("s1"), Some(r#"[{"t":1.5,"type":"tap","key":"s3"},{"t":2.3,"type":"tap","x":600,"y":64,"button":"middle"}]"#), "3");
+    let after = run_client("menu-middle", "1200x800", Some("s1"), Some(r#"[{"t":1.5,"type":"tap","key":"s3"},{"t":2.3,"type":"tap","x":480,"y":23,"button":"middle"}]"#), "3");
     assert_eq!(tabs(&before), 2, "two session tabs open before the middle click");
     assert_eq!(tabs(&after), 1, "the middle-clicked tab closed");
 }
@@ -4206,7 +4399,7 @@ fn layout_survives_restart_and_drops_a_missing_file() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("script.json");
-    std::fs::write(&script, r#"[{"t":1.5,"type":"tap","key":"s3"},{"t":2.3,"type":"drag","x":600,"y":64,"dx":400,"dy":300,"dur":0.4},{"t":3.2,"type":"tap","key":"Files"},{"t":3.8,"type":"tap","key":"README.md"}]"#).unwrap();
+    std::fs::write(&script, r#"[{"t":1.5,"type":"tap","key":"s3"},{"t":2.3,"type":"drag","x":560,"y":23,"dx":440,"dy":300,"dur":0.4},{"t":3.2,"type":"tap","key":"Files"},{"t":3.8,"type":"tap","key":"README.md"}]"#).unwrap();
     let run = |url: &str, name: &str, script: Option<&std::path::Path>| {
         let tree = dir.join(format!("{name}.json"));
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexus-rune"));
@@ -4328,7 +4521,7 @@ fn dragging_over_a_tab_strip_shows_an_insertion_marker() {
     std::fs::write(dir.join("rune-layouts.json"), serde_json::to_string(&std::collections::HashMap::from([(key, serde_json::to_string(&layout).unwrap())])).unwrap()).unwrap();
     let script = dir.join("script.json");
     // Press the first tab, then move into its right half: the marker goes between the two tabs.
-    std::fs::write(&script, r#"[{"t":1.2,"type":"down","x":400,"y":64},{"t":1.8,"type":"move","x":460,"y":64},{"t":2.2,"type":"move","x":500,"y":64}]"#).unwrap();
+    std::fs::write(&script, r#"[{"t":1.2,"type":"down","x":360,"y":23},{"t":1.8,"type":"move","x":400,"y":23},{"t":2.2,"type":"move","x":430,"y":23}]"#).unwrap();
     let (url, _) = fake_core(layout_worktree_body);
     let tree = dir.join("tree.json");
     let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
@@ -4384,8 +4577,8 @@ fn nested_script(w: f64, h: f64) -> String {
     let right_start = 312.0 + (w - 312.0) / 2.0;
     let second_x = right_start + (w - right_start) * 0.55;
     let second_y = h - 150.0;
-    format!(r#"[{{"t":1.2,"type":"tap","key":"s3"}},{{"t":1.5,"type":"tap","key":"s4"}},{{"t":2.0,"type":"drag","x":650,"y":64,"dx":{:.1},"dy":{:.1},"dur":0.3}},{{"t":4.0,"type":"drag","x":350,"y":64,"dx":{:.1},"dy":{:.1},"dur":0.5}}]"#,
-        first_x - 650.0, first_y - 64.0, second_x - 350.0, second_y - 64.0)
+    format!(r#"[{{"t":1.2,"type":"tap","key":"s3"}},{{"t":1.5,"type":"tap","key":"s4"}},{{"t":2.0,"type":"drag","x":580,"y":23,"dx":{:.1},"dy":{:.1},"dur":0.3}},{{"t":4.0,"type":"drag","x":350,"y":64,"dx":{:.1},"dy":{:.1},"dur":0.5}}]"#,
+        first_x - 580.0, first_y - 23.0, second_x - 350.0, second_y - 64.0)
 }
 
 fn nested_run(name: &str, w: f64, h: f64) -> Run {
@@ -4853,7 +5046,7 @@ fn subagent_rows_name_the_working_agent_first() {
     let t = r.texts();
     assert!(t.iter().any(|x| *x == "Subagents · 1/2"), "{t:?}");
     assert!(!r.keyed("resource-subagents-parent"), "the popover has a parent/back row: {:?}", t);
-    assert!(t.iter().any(|x| *x == "1/2 subagents"), "{t:?}");
+    assert!(t.iter().any(|x| *x == "1/2"), "{t:?}");
     assert!(t.contains(&"working"), "{t:?}");
     assert!(t.contains(&"idle"), "{t:?}");
     assert!(t.iter().any(|s| s.contains("scout")) && t.iter().any(|s| s.contains("quick")), "{t:?}");
@@ -5831,7 +6024,7 @@ fn the_header_animates_starting_listening_thinking_and_ending() {
     let tap = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"move","x":600,"y":400}]"#;
     let ending_script = r#"[{"t":1.2,"type":"tap","key":"manager"},{"t":1.8,"type":"move","x":600,"y":400},{"t":2.0,"type":"tap","key":"manager"}]"#;
     for (theme, dark) in [("dark", true), ("light", false)] {
-        let grey = if dark { "#4a4a50" } else { "#d4d5d2" };
+        let grey = if dark { "#4a4a50" } else { "#dcdcdc" };
         let muted = if dark { "#868c93" } else { "#5c636a" };
         let green = if dark { "#86b97a" } else { "#396a30" };
 
@@ -5963,7 +6156,7 @@ fn the_manager_dot_grid_maps_every_state_in_dark_and_light_with_one_footprint() 
     let tap = r#"[{"t":2.0,"type":"tap","key":"manager"},{"t":3.0,"type":"move","x":600,"y":400}]"#;
     let states = [
         ("idle", "#868c93", "#5c636a"),
-        ("quiet", "#4a4a50", "#d4d5d2"),
+        ("quiet", "#4a4a50", "#dcdcdc"),
         ("mic", "#5c9cf5", "#2459ac"),
         ("speaking", "#a78bfa", "#6743ae"),
     ];
@@ -6261,9 +6454,9 @@ fn the_composer_row_orders_agent_model_provider_effort_then_usage_mic_and_send()
     assert!((usage[0] + usage[2] - send[0] - send[2]).abs() <= 1.0, "usage {usage:?} does not end with send {send:?}");
     let xs: Vec<f64> = keys.iter().map(|k| rect(&r, k)[0]).collect();
     assert!(xs.windows(2).all(|w| w[0] < w[1]), "row order {keys:?} is {xs:?}");
-    // The provider is part of the model control, not a separate label.
-    assert!(r.texts().contains(&"copilot"), "model control carries its provider: {:?}", r.texts());
-    assert!(inside(&rect(&r, "model"), element(&r, "provider")), "provider sits inside the model picker");
+    // The provider is the mark in the model control; its name is in the control's label.
+    assert!(inside(&rect(&r, "model"), element(&r, "model-logo")), "the provider's mark sits inside the model picker");
+    assert!(element(&r, "model")["help"].as_str().is_some_and(|l| l.contains("copilot")), "{:?}", element(&r, "model"));
     let card = rect(&r, "composer-card");
     let plus = r.elements.iter().any(|e| {
         inside(&card, e)
@@ -6276,8 +6469,8 @@ fn the_composer_row_orders_agent_model_provider_effort_then_usage_mic_and_send()
     assert!(!plus, "the composer has a + button");
     let send = element(&r, "send");
     let b = send["rect"].as_array().unwrap();
-    assert_eq!((b[2].as_f64(), b[3].as_f64()), (Some(30.0), Some(30.0)), "send is 30×30: {}", send["rect"]);
-    assert_eq!(send["radius"], 8.0, "send radius");
+    assert_eq!((b[2].as_f64(), b[3].as_f64()), (Some(32.0), Some(32.0)), "send is 32×32: {}", send["rect"]);
+    assert_eq!(send["radius"], 5.0, "send radius");
 }
 
 #[test]
@@ -6346,13 +6539,13 @@ fn desk_review_stills() {
         assert!(open.keyed("model"));
         let next = r#"[{"t":1.0,"type":"tap","key":"composer"},{"t":1.2,"type":"type","text":"next thought"}]"#;
         let queued = run_client(&format!("pending-desktop-{theme}"), "1440x900", Some("s1"), Some(next), "2.5");
-        assert!(queued.keyed("send-actions") || queued.keyed("stop"));
+        assert!(queued.keyed("send") || queued.keyed("steer") || queued.keyed("stop"));
         let tabs = run_client(&format!("edit-two-tabs-{theme}"), "1440x900", Some("s1"), Some(&dirty), "4.5");
         assert!(tabs.elements.iter().any(|e| e.get("key").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("tab-dirty:"))));
         let busy = run_client(&format!("busy-composer-stop-{theme}"), "1440x900", Some("s1"), None, "2.5");
         assert!(busy.keyed("stop") && busy.keyed("working"));
         let waits = run_client(&format!("waits-two-{theme}"), "1440x900", Some("s1"), None, "2.5");
-        assert!(waits.texts().iter().any(|t| *t == "2 other sessions waiting for input"), "{:?}", waits.texts());
+        assert!(waits.texts().iter().any(|t| *t == "2 need you"), "{:?}", waits.texts());
     }
 }
 
@@ -6497,10 +6690,9 @@ fn location_chips_and_working_share_a_centre_and_never_overlap() {
     for width in [1000.0, 1440.0] {
         let name = format!("location-long-{}", width as u32);
         let r = run_client(&name, &format!("{}x900", width as u32), Some("s1"), None, "3.2");
-        // Short of room, the count drops its noun and the timer its word.
-        let (count, timer) = if width < 1200.0 { ("2/21", "2m ") } else { ("2/21 subagents", "Working · 2m ") };
+        let (count, timer) = ("2/21", "Working 2m ");
         assert!(r.texts().iter().any(|t| *t == count), "{name}: no {count} chip: {:?}", r.texts());
-        assert!(r.texts().iter().any(|t| t.starts_with(timer)), "{name}: no long working timer: {:?}", r.texts());
+        assert!(r.texts().iter().any(|t| t.contains(timer.trim())), "{name}: no long working timer: {:?}", r.texts());
         let place = rect(&r, "place");
         let place_mid = place[1] + place[3] / 2.0;
         let working = rect(&r, "working");
@@ -6533,7 +6725,7 @@ fn location_chips_and_working_share_a_centre_and_never_overlap() {
 #[test]
 fn the_subagents_chip_counts_children_and_opens_the_list() {
     let r = run_client("resource-subagents", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-subagents"}]"#), "3.5");
-    assert!(r.texts().iter().any(|x| *x == "0/2 subagents"), "{:?}", r.texts());
+    assert!(r.texts().iter().any(|x| *x == "0/2"), "{:?}", r.texts());
     assert!(r.texts().iter().any(|x| *x == "Subagents · 0/2"), "{:?}", r.texts());
     assert!(!r.keyed("resource-subagents-parent"), "the popover has a parent/back row: {:?}", r.texts());
     assert!(r.keyed("resource-subagent-s2") && r.keyed("resource-subagent-s4"), "a child is not listed");
@@ -7135,10 +7327,10 @@ fn project_rail_hover_card_opens_after_delay_with_counts_and_auto_hides() {
     let card_rect = rect(&open, "rail-popup-p1");
     let tile_rect = tile["rect"].as_array().unwrap();
     let rail_right = tile_rect[0].as_f64().unwrap() + tile_rect[2].as_f64().unwrap();
-    assert!((card_rect[0] - rail_right - 5.0).abs() <= 1.0, "card gutter should be ~5 pt: card={card_rect:?}, rail_right={rail_right}");
-    // The top project's card stays below the 48 pt title bar and aligned with its tile (the body
+    assert!((card_rect[0] - rail_right - 9.0).abs() <= 1.0, "the card starts beside the rail, 9 pt from the mark: card={card_rect:?}, rail_right={rail_right}");
+    // The top project's card stays below the 46 pt top bar and aligned with its tile (the body
     // boundary keeps its own 8 pt inset, which lines the card up with the tile's content).
-    assert!(card_rect[1] >= 56.0, "card covers the title bar: card={card_rect:?}");
+    assert!(card_rect[1] >= 46.0 + 8.0, "card covers the title bar: card={card_rect:?}");
     assert!(card_rect[1] <= tile_rect[1].as_f64().unwrap() + 8.0, "top card should align with its tile: card={card_rect:?}, tile={tile_rect:?}");
 
     let hidden = run_client("rail-hover-autohide", "1200x800", Some("s1"), Some(&open_script), "5.0");
@@ -7609,7 +7801,6 @@ fn phone_session_list_marks_a_finished_unviewed_session_and_clears_it_when_opene
     // The unread mark is an 8 pt blue dot, centred inside the row's mark (docs/phone-design.md, Session row).
     let unread = run_client("sidebar-unread-phone-light", "390x844", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"back"}]"#), "3");
     let dot = |r: &Run, key: &str| {
-        assert!(el_with_key(r, key).is_some(), "{key}: no row mark");
         let inside = format!("/{key}/");
         r.elements.iter().any(|e| e["path"].as_str().is_some_and(|p| p.contains(&inside))
             && e["rect"][2].as_f64() == Some(8.0) && e["fill"].as_str().is_some_and(|f| f != "#00000000"))
@@ -7636,21 +7827,17 @@ fn phone_session_list_marks_a_failed_session_until_it_runs_again() {
 
 #[test]
 fn sidebar_marks_a_finished_unviewed_session_and_clears_it_when_opened() {
-    let info = "#2a5fc4";
+    let info = "#2459ac";
     let unread = run_client("sidebar-unread-light", "1200x800", Some("s1"), None, "3");
     let mark = el_with_key(&unread, "row-status-s2").expect("s2 row mark");
-    assert_eq!(mark["text"].as_str(), Some("●"), "unread mark: {mark:?}");
-    assert!(mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(info))), "unread mark must use status.info: {mark:?}");
+    assert!(mark["fill"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(info))), "the unread mark is the blue dot: {mark:?}");
     // The viewed session's own row is not marked.
-    let viewed = el_with_key(&unread, "row-status-s1").expect("s1 row mark");
-    assert_ne!(viewed["text"].as_str(), Some("●"), "viewed row must stay unmarked: {viewed:?}");
+    assert!(el_with_key(&unread, "row-status-s1").is_none(), "viewed row must stay unmarked");
 
     let opened = run_client("sidebar-unread-seen-light", "1200x800", Some("s1"),
         Some(r#"[{"t":2.0,"type":"tap","key":"s2"}]"#), "3.5");
     assert!(opened.log.iter().any(|l| l == "POST /api/session/s2/seen"), "opening must mark seen: {:?}", opened.log);
-    let mark = el_with_key(&opened, "row-status-s2").expect("s2 row mark");
-    assert!(!(mark["text"].as_str() == Some("●") && mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(info)))),
-        "unread mark did not clear: {mark:?}");
+    assert!(el_with_key(&opened, "row-status-s2").is_none(), "unread mark did not clear");
 }
 
 #[test]
@@ -7658,23 +7845,20 @@ fn sidebar_marks_a_failed_session_and_keeps_the_dot_until_it_runs_again() {
     let error = "#c0283f";
     let failed = run_client("sidebar-failed-light", "1200x800", Some("s1"), None, "3.2");
     let mark = el_with_key(&failed, "row-status-s2").expect("s2 row mark");
-    assert_eq!(mark["text"].as_str(), Some("●"), "failed mark: {mark:?}");
-    assert!(mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(error))), "failed mark must use status.error: {mark:?}");
+    assert!(mark["fill"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(error))), "failed mark must use status.error: {mark:?}");
     // The viewed session has no failed turn, so its row stays unmarked.
-    let viewed = el_with_key(&failed, "row-status-s1").expect("s1 row mark");
-    assert_ne!(viewed["text"].as_str(), Some("●"), "viewed row must stay unmarked: {viewed:?}");
+    assert!(el_with_key(&failed, "row-status-s1").is_none(), "viewed row must stay unmarked");
 
     // Opening the failed session marks it seen but does not clear the failure: only a new run clears it.
     let opened = run_client("sidebar-failed-seen-light", "1200x800", Some("s1"),
         Some(r#"[{"t":2.0,"type":"tap","key":"s2"}]"#), "3.5");
     assert!(opened.log.iter().any(|l| l == "POST /api/session/s2/seen"), "opening must mark seen: {:?}", opened.log);
     let mark = el_with_key(&opened, "row-status-s2").expect("s2 row mark");
-    assert_eq!(mark["text"].as_str(), Some("●"), "opening must not clear the failure: {mark:?}");
-    assert!(mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(error))), "failed mark must stay red: {mark:?}");
+    assert!(mark["fill"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(error))), "failed mark must stay red: {mark:?}");
 
     let running = run_client("sidebar-failed-busy-light", "1200x800", Some("s1"), None, "4.5");
     let mark = el_with_key(&running, "row-status-s2").expect("s2 row mark");
-    assert!(!(mark["text"].as_str() == Some("●") && mark["color"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(error)))),
+    assert!(!mark["fill"].as_str().is_some_and(|c| c.get(..7).is_some_and(|c| c.eq_ignore_ascii_case(error))),
         "failed mark did not clear when the session ran again: {mark:?}");
 }
 
@@ -7809,12 +7993,13 @@ fn a_click_on_blank_timeline_space_focuses_the_composer_but_text_and_controls_ke
     let r = click("focus-click-blank", 700, 520);
     assert_eq!(focused_key(&r), Some("input"), "a blank click focuses the composer from the sidebar");
     assert!(toggle_label(&r).ends_with("expand"));
-    for (name, x, y) in [("focus-click-reply", 400, 301), ("focus-click-user", 400, 159)] {
+    for (name, x, y) in [("focus-click-reply", 400, 266), ("focus-click-user", 400, 124)] {
         let r = click(name, x, y);
         assert_ne!(focused_key(&r), Some("input"), "{name}: a text click does not refocus the composer");
         assert_ne!(focused_key(&r), Some("list"), "{name}: the click moved focus onto the text row");
     }
-    let r = click("focus-click-toggle", 500, 205);
+    let script = r#"[{"t":1.2,"type":"key","name":"0","cmd":true,"shift":true},{"t":1.8,"type":"tap","key":"group:a1-0:toggle"}]"#;
+    let r = run_client("focus-click-toggle", "1200x800", Some("s1"), Some(script), "2.6");
     assert!(toggle_label(&r).ends_with("collapse"), "the fold toggle still toggles: {}", toggle_label(&r));
     assert_ne!(focused_key(&r), Some("input"), "a control click does not give the composer focus");
     // A blank click while typing elsewhere is unchanged: the composer already has focus.

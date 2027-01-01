@@ -30,7 +30,7 @@ pub enum LeftTab { Sessions, Files, Git, Search }
 
 /// What the centre column shows.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Centre { Session, Settings }
+pub enum Centre { Session, Settings, Board }
 
 #[derive(Clone, Debug)]
 pub struct Worktree {
@@ -203,6 +203,10 @@ pub struct State {
     pub btw: Option<crate::btw::Btw>,
     /// The Automations list (`automations.open`): its data, selection and delete confirmation.
     pub automations: crate::automations::Automations,
+    /// The ticket board (`board.open`), its scope, list, selection and rail count.
+    pub board: crate::board::Board,
+    /// The New ticket dialog (`ticket.new`).
+    pub ticket_new: crate::ticket_new::TicketNew,
     /// The new-session composer's schedule mode (`schedule.open`).
     pub schedule: crate::schedule::Schedule,
     /// The Scheduled messages dialog (`scheduled.open`): pending and failed sends of all projects.
@@ -544,6 +548,8 @@ impl State {
             usage_error: None,
             btw: None,
             automations: Default::default(),
+            board: Default::default(),
+            ticket_new: Default::default(),
             schedule: Default::default(),
             scheduled: Default::default(),
             scheduled_sidebar: Default::default(),
@@ -775,6 +781,11 @@ impl State {
         let root = trim(&self.model.projects.get(project)?.path);
         if within(&dir, &root) { return None; }
         dir.rsplit('/').next().filter(|name| !name.is_empty()).map(|name| (name.to_owned(), true))
+    }
+
+    /// [`Self::row_checkout`] where a row says so: not for the project's own checkout on its main branch.
+    pub fn row_place(&self, project: &str, directory: &str) -> Option<(String, bool)> {
+        self.row_checkout(project, directory).filter(|(label, linked)| *linked || !main_branch(label))
     }
 
     pub fn toggle(&mut self, key: &str) {
@@ -1195,6 +1206,8 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             crate::scheduled::load_sidebar(s);
             crate::scheduled::load_rail(s);
             crate::automations::load_rail(s);
+            crate::board::load_rail(s);
+            if s.centre == Centre::Board { crate::board::load(s); }
             if !s.is_phone() { crate::resources::load(s); }
             load_selected(s);
         }
@@ -1328,6 +1341,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             crate::wake::event(s, &v);
             crate::btw::event(s, &v);
             crate::automations::event(s, &v);
+            crate::board::event(s, &v);
             crate::scheduled::event(s, &v);
             if ty.starts_with("input.") {
                 if let Some(o) = owner {
@@ -1447,6 +1461,9 @@ fn worktrees_arrived(s: &mut State, pid: &str) {
         }
     }
 }
+
+/// A project's main branch by its usual names: where a place is only named when it is not the usual one, this is.
+pub fn main_branch(name: &str) -> bool { matches!(name, "main" | "master") }
 
 /// Whether the viewed session's directory is a linked worktree rather than the project checkout.
 pub fn linked_worktree(s: &State) -> bool {
@@ -2239,7 +2256,7 @@ fn leader_allowed(s: &State) -> bool {
         && s.btw.is_none() && !s.automations.open && !s.scheduled.open
         && s.scheduled_sidebar.menu.is_none() && s.scheduled_sidebar.confirm.is_none()
         && !s.recorder.open && s.manager_ui.consent.is_none() && s.manager_ui.context.is_none() && s.manager_ui.card.is_none() && !s.manager_ui.menu_open
-        && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none()
+        && s.confirm.is_none() && s.rename.is_none() && s.settings_confirm.is_none() && !s.ticket_new.open
         && s.provider_detail.is_none() && s.git_ui.input.is_none() && !s.git_ui.picker
         && !s.scm.output_open && !s.scm.commit_menu && !s.scm.stash_menu && !s.scm.worktree_picker
         && s.editor.goto.is_none() && s.editor.find.is_none() && s.history_search.is_none() && s.worktree_info.is_none()
@@ -2343,6 +2360,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if s.quick_open.is_some() { crate::quick_open::close(s, tx); return true; }
         if s.centre == Centre::Settings { crate::settings::escape(s); return true; }
+        if s.centre == Centre::Board && crate::board_panel::escape(s, tx) { return true; }
+        if s.centre == Centre::Board { crate::board_panel::close(s); s.centre = Centre::Session; s.model.bump(); return true; }
         if crate::ask::escape(s, tx) { return true; }
         if crate::compose::cancel_dictation(s) { return true; }
         if let Some((sid, hid, stopping)) = s.model.selected()
@@ -2379,7 +2398,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || s.btw.is_some() || s.automations.open || s.scheduled.open
         || s.scheduled_sidebar.menu.is_some() || s.scheduled_sidebar.confirm.is_some()
         || s.recorder.open || s.worktree_info.is_some() || s.context_detail.is_some() || s.text_detail.is_some() || s.subagent_done.is_some() || s.manager_ui.context.is_some() || s.manager_ui.card.is_some() || s.manager_ui.menu_open
-        || s.scm.output_open;
+        || s.scm.output_open || s.ticket_new.open;
     // A video file tab owns bare Space when no control has focus. The manifest's Space bindings are scoped to
     // a focused turn or Manager card, so a file tab does not collide with them.
     let space = matches!(&ev.key, Key::Text(t) if t == " ") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift;

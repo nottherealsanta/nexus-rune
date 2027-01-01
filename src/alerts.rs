@@ -349,25 +349,6 @@ fn reconnecting(reason: &str) -> Option<(usize, f64, String)> {
     Some((attempt, seconds, why))
 }
 
-/// Other sessions with a waiting approval or question outside the selected tree.
-fn waiting_elsewhere(s: &State) -> Vec<String> {
-    let m = &s.model;
-    let selected = m.selected();
-    let mut ids: Vec<String> = m.approvals.values().map(|a| a.session_id.clone())
-        .chain(m.questions.values().map(|q| q.session_id.clone()))
-        .filter(|id| selected.is_none_or(|sel| !m.in_tree(id, sel)))
-        .collect();
-    ids.sort();
-    ids.dedup();
-    ids.sort_by(|a, b| {
-        let at = |id: &str| s.model.sessions.get(id).map_or(0.0, |x| x.updated);
-        at(b).total_cmp(&at(a)).then(a.cmp(b))
-    });
-    ids
-}
-
-
-
 /// Every banner that applies now, most severe first (NSH's `currentAlerts`).
 pub fn banners(s: &State) -> Vec<Banner> {
     let mut out = Vec::new();
@@ -437,14 +418,6 @@ pub fn banners(s: &State) -> Vec<Banner> {
             actions: Vec::new(), dismissible: true,
         });
     }
-    let others = waiting_elsewhere(s);
-    if !others.is_empty() {
-        out.push(Banner {
-            key: "other-waits".into(), level: Level::Info, loading: false,
-            text: format!("{} other session{} waiting for input", others.len(), if others.len() == 1 { "" } else { "s" }),
-            sub: String::new(), actions: vec![("go", "waiting.go_to", "banner-waits")], dismissible: false,
-        });
-    }
     if s.alerts.update_ready {
         // The phone shows no notices for a refused Reload, so the line itself says what holds it.
         let text = if s.is_phone() && unsent(s) { "Update ready · send drafts first" } else { "Update ready" };
@@ -481,7 +454,7 @@ pub fn phone_update_line(s: &State, t: &Tokens) -> Option<El> {
 pub fn banner_view(s: &State, t: &Tokens) -> Option<El> {
     let list = banners(s);
     let b = list.first()?;
-    if b.key == "other-waits" || b.key == UPDATE_READY { return Some(waits_line(b, list.len() - 1, s.is_phone(), t)); }
+    if b.key == UPDATE_READY { return Some(waits_line(b, list.len() - 1, s.is_phone(), t)); }
     let word = b.level.word();
     let mut right = row().gap(8.0).center_y();
     if list.len() > 1 { right = right.child(text(format!("+{}", list.len() - 1)).font(META).color(t.muted)); }

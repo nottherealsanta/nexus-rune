@@ -128,17 +128,11 @@ fn shell_mark_shows_on_an_unopened_idle_row_and_keeps_text_aligned() {
         assert_eq!(label("s_unread"), "Unread row, finished");
         assert_eq!(label("s_busy"), "Busy row, running");
 
-        let slots: Vec<[f64; 4]> = ["s_shells", "s_plain", "s_unread"].iter()
-            .map(|id| rect(&tree, &format!("row-status-{id}"))).collect();
-        let (sx, sy) = center(slots[0]);
-        for slot in &slots[1..] {
-            let (x, _) = center(*slot);
-            assert!((x - sx).abs() < 0.5, "{theme}: status icons centered in their slot: {x} vs {sx}");
-        }
+        // An idle session has no mark of its own, so its shells take the mark's place, centred where the others' marks are.
+        assert!(find(&tree, "row-status-s_plain").is_none(), "{theme}: an idle row has no mark");
         let (mx, _) = center(rect(&tree, "row-running-shells-s_shells"));
-        assert!((mx - sx).abs() < 0.5, "{theme}: mark centered under the icon: {mx} vs {sx}");
-        let mark_y = rect(&tree, "row-running-shells-s_shells")[1];
-        assert!(mark_y > sy, "{theme}: mark on the second line below the icon");
+        let (ux, _) = center(rect(&tree, "row-status-s_unread"));
+        assert!((mx - ux).abs() < 0.5, "{theme}: marks share one column: {mx} vs {ux}");
 
         let title = |text: &str| tree.iter().find(|e| e["text"].as_str() == Some(text) && e["role"].as_str() == Some("text"))
             .unwrap_or_else(|| panic!("{theme}: no title {text}"))["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>();

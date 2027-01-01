@@ -258,8 +258,8 @@ fn phone_v2_pass2_snapshots() {
             shot(&format!("settings-{page}-{tag}"), size, theme, None, tap(&["Settings", "Settings", page]), None, "v2");
         }
         shot(&format!("project-menu-{tag}"), size, theme, None, tap(&["project"]), None, "v2");
-        shot(&format!("files-{tag}"), size, theme, Some("s1"), tap(&["files"]), None, "v2");
-        shot(&format!("file-viewer-{tag}"), size, theme, Some("s1"), tap(&["files", "f:Cargo.toml"]), None, "v2");
+        shot(&format!("files-{tag}"), size, theme, Some("s1"), tap(&["session-menu", "files"]), None, "v2");
+        shot(&format!("file-viewer-{tag}"), size, theme, Some("s1"), tap(&["session-menu", "files", "f:Cargo.toml"]), None, "v2");
         assert!(has_key(&shot(&format!("session-menu-{tag}"), size, theme, Some("s1"), tap(&["session-menu"]), None, "v2"), "row-menu"));
         shot(&format!("new-session-{tag}"), size, theme, None, tap(&["phone-new"]), None, "v2");
         assert!(has_key(&shot(&format!("pairing-{tag}"), size, theme, None, tap(&["Settings", "Settings", "core-connect"]), None, "v2"), "phone-connect"));

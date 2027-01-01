@@ -90,7 +90,15 @@ pub fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
             let v = d.velocity[1];
             if !d.cancelled() && y > 0.0 && (v > FLING || (y > CLOSE_PAST && v > -FLING)) {
                 // The sheet leaves from where the finger let it go.
-                if s.picker.is_some() { crate::pickers::dismiss(s, tx); } else { s.row_menu = None; s.phone.project_menu = false; }
+                if s.picker.is_some() { crate::pickers::dismiss(s, tx); }
+                else if s.row_menu.is_some() { s.row_menu = None; }
+                else if s.phone.project_menu { s.phone.project_menu = false; }
+                else if s.phone.ticket_project_menu { s.phone.ticket_project_menu = false; }
+                else if s.ticket_new.open { crate::ticket_new::close(s); }
+                else if s.board.panel.menu_open { s.board.panel.menu_open = false; s.model.bump(); }
+                else if s.board.panel.delete_confirm { s.board.panel.delete_confirm = false; s.model.bump(); }
+                else if s.board.panel.preview.is_some() { s.board.panel.preview = None; s.model.bump(); }
+                else if crate::phone::drafting(s) { tx.blur(); crate::phone::back(s); }
                 tx.animated();
                 return;
             }

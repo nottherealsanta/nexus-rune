@@ -106,7 +106,7 @@ impl Run {
 
     /// Everything drawn inside the composer card, after checking that its input exists.
     fn composer(&self) -> String {
-        assert!(self.element("composer").is_some(), "no composer input: {:?}", self.elements);
+        assert!(self.element("composer").is_some(), "no composer input: {:?}", self.elements.iter().filter_map(|e| e["key"].as_str().or(e["text"].as_str())).collect::<Vec<_>>());
         let card = self.element("composer-card").expect("composer card")["rect"].clone();
         let n = |v: &Value, i: usize| v[i].as_f64().unwrap_or_default();
         self.elements.iter().filter(|e| {
@@ -202,11 +202,11 @@ fn a_question_resolved_while_viewed_shows_that_sessions_own_draft() {
 }
 
 #[test]
-fn the_waiting_banner_keeps_drafts_apart() {
-    let steps = [tap("composer"), text(A), tap("banner-waits"), tap("s1"), tap("banner-waits")];
+fn the_waiting_notice_keeps_drafts_apart() {
+    let steps = [tap("composer"), text(A), tap("waiting-elsewhere"), tap("s1"), tap("waiting-elsewhere")];
     check(ASKING, "1200x800", &steps, &[(3, &[]), (4, &[A]), (5, &[])]);
     let r = run(ASKING, "1200x800", &steps[..3], false);
-    assert!(r.element("question-q2").is_some(), "the banner did not open B");
+    assert!(r.element("question-q2").is_some(), "the notice did not open B");
 }
 
 #[test]
@@ -242,8 +242,11 @@ fn leave_and_return(size: &str, mut steps: Vec<Value>, away: &[Value], ask: u64,
     steps.extend_from_slice(away);
     let left = steps.len();
     // The phone has no sidebar: its way back goes through the session list.
-    if size.starts_with("390") { steps.push(tap("back")); }
-    steps.push(tap("s2"));
+    // From the new-session sheet that is a tap above the sheet.
+    if size.starts_with("390") {
+        steps.push(json!({"type":"tap","x":195,"y":20}));
+        steps.push(tap("open"));
+    } else { steps.push(tap("s2")); }
     let back = steps.len();
     while (1900 + 600 * steps.len() as u64) < resolve + 1000 { steps.push(wait()); }
     check(fake, size, &steps, &[(asked, &[B]), (left, &[]), (back, &[B]), (steps.len(), &[C])]);
@@ -277,6 +280,7 @@ fn a_phone_new_session_takes_neither() {
 
 #[test]
 fn a_phone_round_trip_keeps_drafts_apart() {
-    let steps = [tap("composer"), text(A), tap("back"), tap("s2"), tap("back"), tap("s1")];
+    // The waiting session is the first in the list; its title line opens it.
+    let steps = [tap("composer"), text(A), tap("back"), tap("open"), tap("back"), tap("s1")];
     check(ASKING, "390x844", &steps, &[(2, &[A]), (4, &[]), (6, &[A])]);
 }

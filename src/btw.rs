@@ -405,7 +405,7 @@ fn status_chip(run: &Btw, k: &Kit, t: &Tokens) -> El {
         else { ("Finished", t.success) };
     let elapsed = run.elapsed_text();
     let calls = format!("{}/10 calls", run.calls);
-    let mut chip = row().key("btw-status").h(24.0).px(8.0).radius(12.0).fill(t.raised).gap(6.0).center_y().items_center();
+    let mut chip = row().key("btw-status").h(24.0).px(8.0).radius(crate::metrics::RADIUS_SMALL).fill(t.raised).gap(6.0).center_y().items_center();
     if run.running {
         chip = chip.child(Spinner::new().size(11.0).color(t.info).build(k));
     } else {

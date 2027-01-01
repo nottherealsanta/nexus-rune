@@ -82,7 +82,9 @@ pub fn view(s: &State, t: &Tokens, window: (f32, f32), layer: &mut Vec<El>) {
     let phone = s.is_phone();
     if phone {
         let dark = std::ptr::eq(t, crate::theme::tokens(true));
-        let sheet = phone_sheet(&caption(s, &menu.target), &rows, t, window.1);
+        // Inside a conversation the menu also holds its Files.
+        let files = matches!(menu.target, Target::Session(_)) && s.phone.page == crate::phone::Page::Conversation;
+        let sheet = phone_sheet(&caption(s, &menu.target), &rows, files, t, window.1);
         layer.push(crate::phone_sheet::modal(s, "row-menu-layer", dark, sheet, |s| s.row_menu = None)
             .on_secondary_press(|s: &mut State, _, _| s.row_menu = None));
         return;
@@ -120,12 +122,22 @@ fn caption(s: &State, target: &Target) -> String {
 }
 
 /// The phone's menu: a raised sheet from the bottom with 48 pt rows.
-fn phone_sheet(caption: &str, rows: &[(&'static Cmd, Result<(), String>)], t: &Tokens, inset: f32) -> El {
-    let mut list = col().key("row-menu").w_full().corners([style::SHEET, style::SHEET, 0.0, 0.0]).fill(t.raised)
+fn phone_sheet(caption: &str, rows: &[(&'static Cmd, Result<(), String>)], files: bool, t: &Tokens, inset: f32) -> El {
+    let mut list = col().key("row-menu").w_full().corners([style::SHEET, style::SHEET, 0.0, 0.0]).fill(style::raised(t))
         .pb(sheet_bottom(inset))
         .child(crate::phone_parts::grabber(t));
     if !caption.is_empty() {
         list = list.child(text(caption.to_owned()).font(style::meta(400.0)).color(t.muted).truncate().w_full().pl(style::EDGE).pr(style::RIGHT).py(4.0).key("caption"));
+    }
+    if files {
+        list = list.child(row().key("files").w_full().min_h(48.0).pl(style::TEXT).pr(style::RIGHT).center_y().role("button").label("Files")
+            .press_fill(style::pressed(t, style::raised(t)))
+            .child(text("Files").font(style::list(400.0)).color(t.text))
+            .child(el().absolute(style::EDGE, 15.0).child(crate::phone_parts::glyph(&crate::icons::FILES, 18.0, t.secondary)))
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                s.row_menu = None;
+                if s.model.selected().is_some() { crate::phone::push(s, tx, |s, _| crate::phone::open_files(s)) }
+            }));
     }
     for (c, avail) in rows.iter() {
         let id = c.id.clone();
@@ -139,7 +151,7 @@ fn phone_sheet(caption: &str, rows: &[(&'static Cmd, Result<(), String>)], t: &T
         let mut item = row().key(c.id.clone()).w_full().min_h(48.0).pl(style::TEXT).pr(style::RIGHT).center_y().role("button").label(c.title.clone())
             .child(text(c.title.clone()).font(style::list(400.0)).color(ink))
             .child(el().absolute(style::EDGE, 15.0).child(crate::phone_parts::glyph(mark, 18.0, if ok && !danger { t.secondary } else { ink })));
-        if ok { item = item.press_fill(style::pressed(t, t.raised)); } else if let Err(why) = avail { item = item.help(why.clone()); }
+        if ok { item = item.press_fill(style::pressed(t, style::raised(t))); } else if let Err(why) = avail { item = item.help(why.clone()); }
         list = list.child(item.on_press(move |s: &mut State, tx: &mut Tx| {
             // The command reads its row from the open menu.
             if ok { commands::run(s, &id, tx); }

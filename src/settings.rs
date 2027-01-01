@@ -597,7 +597,7 @@ fn provider_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut Stat
 /// Settings buttons share one secondary look: panel fill, hairline border, text ink, hover tint.
 /// The accent is kept for the one primary action a confirmation offers.
 fn secondary_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut State) + 'static) -> El {
-    el().key(key).h(30.0).px(12.0).w_fit().center().radius(8.0).gap(6.0)
+    el().key(key).h(30.0).px(12.0).w_fit().center().radius(metrics::RADIUS_CONTROL).gap(6.0)
         .fill(t.panel).border(1.0, t.border).hover_fill(t.raised).role("button").label(label.clone())
         .child(text(label).font(BASE).color(t.text)).on_press(on)
 }
@@ -607,20 +607,20 @@ fn primary_button(label: String, key: String, t: &Tokens, on: impl Fn(&mut State
 }
 
 fn primary_button_state(label: String, key: String, t: &Tokens, enabled: bool, on: impl Fn(&mut State) + 'static) -> El {
-    let b = el().key(key).h(30.0).px(12.0).w_fit().center().radius(8.0).gap(6.0)
+    let b = el().key(key).h(30.0).px(12.0).w_fit().center().radius(metrics::RADIUS_CONTROL).gap(6.0)
         .fill(t.accent).border(1.0, t.accent).hover_fill(t.accent.mix(t.text, 0.08)).role("button").label(label.clone())
         .child(text(label).font(BASE_MED).color(t.on_accent));
     if enabled { b.on_press(on) } else { b.disabled(true).opacity(0.45) }
 }
 
 fn secondary_button_tx(label: String, key: String, t: &Tokens, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    el().key(key).h(30.0).px(12.0).w_fit().center().radius(8.0).gap(6.0)
+    el().key(key).h(30.0).px(12.0).w_fit().center().radius(metrics::RADIUS_CONTROL).gap(6.0)
         .fill(t.panel).border(1.0, t.border).hover_fill(t.raised).role("button").label(label.clone())
         .child(text(label).font(BASE).color(t.text)).on_press(on)
 }
 
 pub(crate) fn secondary_action(label: String, key: String, t: &Tokens, enabled: bool, on: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let b = el().key(key).h(30.0).px(12.0).w_fit().center().radius(8.0).gap(6.0)
+    let b = el().key(key).h(30.0).px(12.0).w_fit().center().radius(metrics::RADIUS_CONTROL).gap(6.0)
         .fill(t.panel).border(1.0, t.border).hover_fill(t.raised).role("button").label(label.clone())
         .child(text(label).font(BASE).color(t.text));
     if enabled { b.on_press(on) } else { b.disabled(true).opacity(0.45) }
@@ -964,7 +964,7 @@ fn agent_pool(s: &State, name: &str, kind: &str, t: &Tokens) -> El {
                 });
                 let key_n = n.clone(); let key_m = m.clone();
                 let field = row().key(format!("agent-effort-{name}-{model}")).w(120.0).h(28.0).px(8.0).gap(6.0).center_y()
-                    .radius(8.0).fill(t.panel).border(1.0, t.border).hover_fill(t.raised)
+                    .radius(metrics::RADIUS_CONTROL).fill(t.panel).border(1.0, t.border).hover_fill(t.raised)
                     .role("combobox").label("Effort").focusable(true)
                     .child(text(value).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
                     .child(icon(&crate::icons::CHEVRON_DOWN, 14.0).color(t.muted))
@@ -1321,7 +1321,7 @@ fn segmented(s: &State, id: &str, options: &[String], t: &Tokens) -> El {
     let dark = s.resolved_dark.get();
     let (h, inner) = if phone { (48.0, 44.0) } else { (CONTROL_H, CONTROL_H - 4.0) };
     let mut r = row().key(id.to_owned()).h(h).padding(2.0).gap(2.0).radius(if phone { phone_style::BUTTON_RADIUS } else { 8.0 })
-        .fill(if phone { phone_style::inset(t, dark) } else { t.panel }).role("radiogroup").label(id.to_owned());
+        .fill(if phone { phone_style::recess(t) } else { t.panel }).role("radiogroup").label(id.to_owned());
     if !phone { r = r.border(1.0, t.border); }
     let picked = if phone && dark { t.row_selected } else { t.raised };
     for o in options {
@@ -1333,7 +1333,7 @@ fn segmented(s: &State, id: &str, options: &[String], t: &Tokens) -> El {
             .child(text(label).font(if on { BASE_MED } else { BASE }).color(if on { t.text } else { t.secondary }))
             .on_press(move |s: &mut State| set(s, &rid, &val));
         // A phone has no pointer to hover with: the last tap would leave a second segment looking chosen.
-        if phone && !on { segment = segment.press_fill(phone_style::pressed(t, phone_style::inset(t, dark))); }
+        if phone && !on { segment = segment.press_fill(phone_style::pressed(t, phone_style::recess(t))); }
         r = r.child(segment);
     }
     r
@@ -1391,7 +1391,7 @@ fn stepper(s: &State, id: &str, t: &Tokens) -> El {
     let side = if phone { 40.0 } else { CONTROL_H };
     let btn = |label: &'static str, to: i64| {
         let rid = id.to_owned();
-        el().key(label).size(side, side).center().radius(8.0).fill(t.panel).border(1.0, t.border).hover_fill(t.raised).role("button").label(label)
+        el().key(label).size(side, side).center().radius(metrics::RADIUS_CONTROL).fill(t.panel).border(1.0, t.border).hover_fill(t.raised).role("button").label(label)
             .child(text(label).font(BASE).color(t.secondary))
             .on_press(move |s: &mut State| { if let Some(p) = config_path(&rid) { app::set_config(s, p, json!(to)); } })
     };
@@ -1833,7 +1833,7 @@ fn manager_editor_page(s: &State, t: &Tokens) -> El {
         .child(secondary_button("Cancel".into(), "manager-editor-cancel".into(), t, request_manager_back))
         .child(primary_button_state("Save".into(), "manager-editor-save".into(), t, can_save, |s| save_manager_doc(s)));
     let mut c = col().w_full().gap(12.0)
-        .child(row().key("manager-editor-back").w_fit().h(32.0).pr(10.0).gap(6.0).center_y().radius(8.0)
+        .child(row().key("manager-editor-back").w_fit().h(32.0).pr(10.0).gap(6.0).center_y().radius(metrics::RADIUS_CONTROL)
             .role("button").label("Back to Manager").hover_fill(t.hover)
             .child(icon(&crate::icons::CHEVRON_LEFT, 16.0).color(t.muted))
             .child(text("Manager").font(BASE).color(t.secondary))
@@ -2263,7 +2263,7 @@ fn page(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
             for a in agent_list(s) {
                 let name = a["name"].as_str().unwrap_or_default();
                 if selected == Some(name) {
-                    c = c.child(row().key("agent-back").w_fit().h(32.0).pr(10.0).gap(6.0).center_y().radius(8.0)
+                    c = c.child(row().key("agent-back").w_fit().h(32.0).pr(10.0).gap(6.0).center_y().radius(metrics::RADIUS_CONTROL)
                         .role("button").label("Back to Agents").hover_fill(t.hover)
                         .child(icon(&crate::icons::CHEVRON_LEFT, 16.0).color(t.muted))
                         .child(text("Agents").font(BASE).color(t.secondary))
@@ -2475,7 +2475,7 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
 
     let field = settings_kit(s.resolved_dark.get());
     let mut rail = col().w(RAIL_W).h_full().py(14.0).px(12.0).gap(4.0);
-    rail = rail.child(el().key("settings-back").w_full().h(32.0).px(8.0).gap(8.0).center_y().radius(8.0)
+    rail = rail.child(el().key("settings-back").w_full().h(32.0).px(8.0).gap(8.0).center_y().radius(metrics::RADIUS_CONTROL)
         .role("button").label("Back to app").hover_fill(t.hover)
         .child(icon(&crate::icons::CHEVRON_LEFT, 16.0).color(t.muted))
         .child(text("Back to app").font(BASE).color(t.secondary))
@@ -2495,7 +2495,7 @@ fn body(s: &State, k: &Kit, t: &Tokens, popups: &mut Vec<El>) -> El {
             any = true;
             let on = sid == current_id && query.is_empty();
             let id = sid.to_owned();
-            let r = row().key(sid.to_owned()).w_full().h(32.0).px(8.0).gap(10.0).center_y().radius(7.0)
+            let r = row().key(sid.to_owned()).w_full().h(32.0).px(8.0).gap(10.0).center_y().radius(metrics::RADIUS_CONTROL)
                 .role("tab").focusable(true).label(sec["label"].as_str().unwrap_or_default().to_owned())
                 .child(icon(section_icon(sid), 16.0).color(if on { t.text } else { t.muted }))
                 .child(text(sec["label"].as_str().unwrap_or_default().to_owned()).font(if on { BASE_MED } else { BASE })
@@ -2649,7 +2649,7 @@ fn page_body(rail: El, pane: El, t: &Tokens) -> El {
     row().key("settings-body").w_full().grow(1.0).min_w(0.0).min_h(0.0)
         .child(rail.key("rail"))
         .child(col().grow(1.0).min_w(0.0).h_full().py(8.0).pr(8.0)
-            .child(col().key("settings-pane").focusable(true).grow(1.0).min_w(0.0).w_full().radius(12.0)
+            .child(col().key("settings-pane").focusable(true).grow(1.0).min_w(0.0).w_full().radius(metrics::RADIUS_CARD)
                 .fill(t.settings_panel).border(1.0, t.border).clip_rounded(12.0).items_center().scroll(ScrollSpec::default())
                 .child(pane).scroll_bar_styled(crate::theme::scroll_style(t))))
 }

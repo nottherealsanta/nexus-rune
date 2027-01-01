@@ -49,45 +49,82 @@ pub struct Tokens {
     /// Agent colour slots, in `nexus-interface` `theme.toml` order: amber, blue, violet, green, teal, rose, sky, gold.
     pub agents: [Color; 8],
     pub rail_collision: [Color; 6],
+    /// `[controls]`: a card's one main button (almost white, never pure white) and its ink.
+    pub contrast: Color,
+    pub on_contrast: Color,
+    /// `[controls]`: Send with text, Stop, and Mic while recording. They have no fill when idle.
+    pub live: Color,
 }
 
 fn c(s: &str) -> Color { hex(s).expect("theme colour") }
 
+thread_local! { static PHONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// The layout being drawn on this thread: the phone's dark theme has a black page. `ui::view` sets it on
+/// every frame, so each component that asks for the tokens gets the right ones.
+pub fn use_phone(on: bool) { PHONE.set(on); }
+
+/// Which of the per-theme statics to use: light, dark, or the phone's dark.
+fn slot(dark: bool) -> usize { if dark && PHONE.get() { 2 } else { dark as usize } }
+
 pub fn tokens(dark: bool) -> &'static Tokens {
     static DARK: OnceLock<Tokens> = OnceLock::new();
     static LIGHT: OnceLock<Tokens> = OnceLock::new();
-    if dark {
-        DARK.get_or_init(|| Tokens {
-            canvas: c("#0B0B0B"), panel: c("#1e1e1e"), settings_panel: c("#141414"), settings_card: c("#1b1b1b"), composer_unfocused: c("#181818"), raised: c("#242424"), sidebar: c("#141414"),
-            text: c("#ffffff"), secondary: c("#a4a9ae"), muted: c("#868c93"), faint: c("#6f757c"),
-            border: c("#2a2a2a"), border_strong: c("#4a4a50"),
-            accent: c("#e8a46e"), on_accent: c("#121314"), row_selected: c("#363636"), sidebar_selected: c("#222222"), hover: c("#181818"),
-            active: c("#242424"), selection: c("#2c2824"),
-            success: c("#8fc46a"), warning: c("#e0af68"), error: c("#f27d8f"), info: c("#7aa7f0"),
-            add_bg: c("#1c2a1a"), del_bg: c("#2e1b20"), violet: c("#a78bfa"),
-            highlight: c("#ffffff"), band: c("#242424"), card: c("#1c1c1c"), scrollbar: c("#3c3c3c"),
-            agents: ["#d18a38", "#5c9cf5", "#a78bfa", "#86b97a", "#55b9a5", "#dc8295", "#69b7d5", "#c9a94a"].map(c),
-            rail_collision: ["#526787", "#44776e", "#875567", "#806d39", "#715e94", "#56764e"].map(c),
-        })
-    } else {
-        LIGHT.get_or_init(|| Tokens {
-            canvas: c("#FCFCFC"), panel: c("#efefef"), settings_panel: c("#f5f5f3"), settings_card: c("#ffffff"), composer_unfocused: c("#f6f6f6"), raised: c("#ffffff"), sidebar: c("#f6f6f6"),
-            text: c("#0D0D0D"), secondary: c("#4f555b"), muted: c("#5c636a"), faint: c("#7f868d"),
-            border: c("#d4d5d2"), border_strong: c("#c2c3c0"),
-            accent: c("#a84e16"), on_accent: c("#ffffff"), row_selected: c("#deded9"), sidebar_selected: c("#e5e5e0"), hover: c("#f0f0ed"),
-            active: c("#ffffff"), selection: c("#e8d0b9"),
-            success: c("#2f7a1f"), warning: c("#8a5d00"), error: c("#c0283f"), info: c("#2a5fc4"),
-            add_bg: c("#e1f0dc"), del_bg: c("#f8e1e4"), violet: c("#6743ae"),
-            highlight: c("#111111"), band: c("#ffffff"), card: c("#ffffff"), scrollbar: c("#c4c4bf"),
-            agents: ["#905200", "#2459ac", "#6743ae", "#396a30", "#126d5d", "#9a405a", "#23687f", "#735d0c"].map(c),
-            rail_collision: ["#253f68", "#1e5149", "#623141", "#55451b", "#46346a", "#304d29"].map(c),
-        })
+    static PHONE_DARK: OnceLock<Tokens> = OnceLock::new();
+    match slot(dark) {
+        2 => PHONE_DARK.get_or_init(phone_dark_tokens),
+        1 => DARK.get_or_init(dark_tokens),
+        _ => LIGHT.get_or_init(light_tokens),
+    }
+}
+
+/// `[phone.dark]`: a black page and quieter steps above it.
+fn phone_dark_tokens() -> Tokens {
+    Tokens {
+        canvas: c("#000000"), sidebar: c("#0c0c0c"), panel: c("#121212"), raised: c("#161616"),
+        settings_panel: c("#0c0c0c"), settings_card: c("#161616"), composer_unfocused: c("#121212"),
+        card: c("#121212"), band: c("#161616"), hover: c("#121212"), active: c("#161616"),
+        row_selected: c("#1c1c1c"), sidebar_selected: c("#1c1c1c"),
+        border: c("#232323"), border_strong: c("#414146"),
+        ..dark_tokens()
+    }
+}
+
+fn dark_tokens() -> Tokens {
+    Tokens {
+        canvas: c("#0B0B0B"), panel: c("#1e1e1e"), settings_panel: c("#141414"), settings_card: c("#1b1b1b"), composer_unfocused: c("#181818"), raised: c("#242424"), sidebar: c("#141414"),
+        text: c("#ffffff"), secondary: c("#a4a9ae"), muted: c("#868c93"), faint: c("#6f757c"),
+        border: c("#2a2a2a"), border_strong: c("#4a4a50"),
+        accent: c("#e8a46e"), on_accent: c("#121314"), row_selected: c("#363636"), sidebar_selected: c("#222222"), hover: c("#181818"),
+        active: c("#242424"), selection: c("#2c2824"),
+        success: c("#8fc46a"), warning: c("#e0af68"), error: c("#f27d8f"), info: c("#7aa7f0"),
+        add_bg: c("#1c2a1a"), del_bg: c("#2e1b20"), violet: c("#a78bfa"),
+        highlight: c("#ffffff"), band: c("#242424"), card: c("#1c1c1c"), scrollbar: c("#3c3c3c"),
+        agents: ["#d18a38", "#5c9cf5", "#a78bfa", "#86b97a", "#55b9a5", "#dc8295", "#69b7d5", "#c9a94a"].map(c),
+        rail_collision: ["#526787", "#44776e", "#875567", "#806d39", "#715e94", "#56764e"].map(c),
+        contrast: c("#f4f4f4"), on_contrast: c("#0B0B0B"), live: c("#3c3c3c"),
+    }
+}
+
+fn light_tokens() -> Tokens {
+    Tokens {
+        canvas: c("#FCFCFC"), panel: c("#efefef"), settings_panel: c("#f5f5f3"), settings_card: c("#ffffff"), composer_unfocused: c("#f6f6f6"), raised: c("#ffffff"), sidebar: c("#f6f6f6"),
+        text: c("#0D0D0D"), secondary: c("#4f555b"), muted: c("#5c636a"), faint: c("#7f868d"),
+        border: c("#dcdcdc"), border_strong: c("#bdbdbd"),
+        accent: c("#a84e16"), on_accent: c("#ffffff"), row_selected: c("#dadada"), sidebar_selected: c("#e6e6e6"), hover: c("#efefef"),
+        active: c("#ffffff"), selection: c("#e8d0b9"),
+        success: c("#2f7a1f"), warning: c("#8a5d00"), error: c("#c0283f"), info: c("#2a5fc4"),
+        add_bg: c("#e1f0dc"), del_bg: c("#f8e1e4"), violet: c("#6743ae"),
+        highlight: c("#111111"), band: c("#ffffff"), card: c("#ffffff"), scrollbar: c("#c4c4c4"),
+        agents: ["#905200", "#2459ac", "#6743ae", "#396a30", "#126d5d", "#9a405a", "#23687f", "#735d0c"].map(c),
+        rail_collision: ["#253f68", "#1e5149", "#623141", "#55451b", "#46346a", "#304d29"].map(c),
+        contrast: c("#262626"), on_contrast: c("#FCFCFC"), live: c("#d2d2d2"),
     }
 }
 
 pub fn kit(dark: bool) -> &'static Kit {
-    static KITS: [OnceLock<Kit>; 2] = [const { OnceLock::new() }; 2];
-    KITS[dark as usize].get_or_init(|| {
+    static KITS: [OnceLock<Kit>; 3] = [const { OnceLock::new() }; 3];
+    KITS[slot(dark)].get_or_init(|| {
         let t = tokens(dark);
         let mut k = Kit::neutral(dark);
         let p = &mut k.c;
@@ -118,6 +155,10 @@ pub fn kit(dark: bool) -> &'static Kit {
         p.bg_accent = t.accent;
         k.ty.ui = TextStyle::new(14.0, 400.0).lh(20.0);
         k.ty.ui_medium = TextStyle::new(14.0, 500.0).lh(20.0);
+        k.radius.sm = crate::metrics::RADIUS_SMALL;
+        k.radius.md = crate::metrics::RADIUS_CONTROL;
+        k.radius.lg = crate::metrics::RADIUS_CARD;
+        k.radius.xl = crate::metrics::RADIUS_MESSAGE;
         // Anchored overlays (the group menu, pickers) move and recolour on this spring: ~190 ms, no
         // bounce, so context menus settle rather than overshoot. The kit applies it with `token_motion`,
         // which does not reach a Dialog's presence fade (see plans/64-rune-client.md).
@@ -140,8 +181,8 @@ pub fn scroll_style(t: &Tokens) -> ScrollBarStyle {
 
 /// The kit with NSH's composer text (16 on a 24 line), for the composer's text area.
 pub fn composer_kit(dark: bool) -> &'static Kit {
-    static KITS: [OnceLock<Kit>; 2] = [const { OnceLock::new() }; 2];
-    KITS[dark as usize].get_or_init(|| {
+    static KITS: [OnceLock<Kit>; 3] = [const { OnceLock::new() }; 3];
+    KITS[slot(dark)].get_or_init(|| {
         let mut k = kit(dark).clone();
         let style = TextStyle::new(16.0, 400.0).lh(24.0);
         k.ty.ui = style;
@@ -156,13 +197,12 @@ pub fn composer_kit(dark: bool) -> &'static Kit {
 /// The kit's rounded, bordered input fields (Settings search and inline text/select fields) match the
 /// main window's "Search sessions" field: panel fill, hairline border and accent focus ring.
 pub fn settings_kit(dark: bool) -> &'static Kit {
-    static KITS: [OnceLock<Kit>; 2] = [const { OnceLock::new() }; 2];
-    KITS[dark as usize].get_or_init(|| {
+    static KITS: [OnceLock<Kit>; 3] = [const { OnceLock::new() }; 3];
+    KITS[slot(dark)].get_or_init(|| {
         let t = tokens(dark);
         let mut k = kit(dark).clone();
         k.c.bg_base = t.panel;
         k.c.hover = t.raised;
-        k.radius.md = 8.0;
         let mut switch_look = SwitchLook::flat(&k);
         switch_look.track_border = 1.0;
         switch_look.track_border_on = t.text;
@@ -176,8 +216,8 @@ pub fn settings_kit(dark: bool) -> &'static Kit {
 
 /// Settings' free-text document editors: monospace, 16-point inner padding, on the settings field look.
 pub fn settings_editor_kit(dark: bool) -> &'static Kit {
-    static KITS: [OnceLock<Kit>; 2] = [const { OnceLock::new() }; 2];
-    KITS[dark as usize].get_or_init(|| {
+    static KITS: [OnceLock<Kit>; 3] = [const { OnceLock::new() }; 3];
+    KITS[slot(dark)].get_or_init(|| {
         let mut k = settings_kit(dark).clone();
         k.metrics.text_area = Some(TextAreaMetrics {
             style: TextStyle::new(13.0, 400.0).lh(20.0).mono(),
@@ -193,8 +233,8 @@ pub(crate) fn prose_heading(level: u8) -> TextStyle {
 }
 /// Assistant prose as NSH sets it: 16 on 24, headings 20/18/17/16 medium, code 14 on 22 in mono.
 pub fn prose(dark: bool) -> &'static MarkdownStyle {
-    static STYLES: [OnceLock<MarkdownStyle>; 2] = [const { OnceLock::new() }; 2];
-    STYLES[dark as usize].get_or_init(|| {
+    static STYLES: [OnceLock<MarkdownStyle>; 3] = [const { OnceLock::new() }; 3];
+    STYLES[slot(dark)].get_or_init(|| {
         let t = tokens(dark);
         MarkdownStyle::from_kit(kit(dark))
             .text(t.text)
@@ -266,4 +306,45 @@ pub fn agent_color(t: &Tokens, name: &str) -> Color {
         (0..SLOTS.len()).map(|i| SLOTS[(start + i) % SLOTS.len()]).find(|s| !PINS.iter().any(|(_, p)| p == s)).unwrap_or("blue")
     });
     t.agents[SLOTS.iter().position(|s| *s == slot).unwrap_or(1)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The values here are the shared file's: a colour changes in `nexus-interface` first.
+    #[test]
+    fn the_tokens_are_the_shared_theme() {
+        let doc: toml::Value = nexus_interface::THEME.parse().unwrap();
+        let at = |path: &str| c(path.split('.').fold(&doc, |v, k| &v[k]).as_str().unwrap());
+        for (dark, mode) in [(true, "dark"), (false, "light")] {
+            let t = tokens(dark);
+            for (name, have) in [
+                ("surface.canvas", t.canvas), ("surface.panel", t.panel), ("surface.raised", t.raised), ("surface.sidebar", t.sidebar),
+                ("surface.composer_unfocused", t.composer_unfocused),
+                ("text.primary", t.text), ("text.secondary", t.secondary), ("text.muted", t.muted), ("text.faint", t.faint), ("text.highlight", t.highlight),
+                ("border.default", t.border), ("border.strong", t.border_strong), ("border.focus", t.accent),
+                ("interactive.row_selected", t.row_selected), ("interactive.sidebar_selected", t.sidebar_selected), ("interactive.hover", t.hover),
+                ("interactive.active", t.active), ("interactive.selection", t.selection), ("interactive.accent", t.accent),
+                ("interactive.on_accent", t.on_accent), ("interactive.multi", t.violet), ("interactive.scrollbar", t.scrollbar),
+                ("status.success", t.success), ("status.warning", t.warning), ("status.error", t.error), ("status.info", t.info),
+                ("diff.add_bg", t.add_bg), ("diff.del_bg", t.del_bg),
+            ] { assert!(have == at(&format!("{mode}.{name}")), "{mode}.{name}"); }
+            for (name, have) in [("contrast", t.contrast), ("on_contrast", t.on_contrast), ("live", t.live)] {
+                assert!(have == at(&format!("controls.{mode}.{name}")), "controls.{mode}.{name}");
+            }
+        }
+        use_phone(true);
+        let t = tokens(true);
+        use_phone(false);
+        for (name, have) in [("canvas", t.canvas), ("sidebar", t.sidebar), ("panel", t.panel), ("raised", t.raised),
+            ("row_selected", t.row_selected), ("border", t.border), ("border_strong", t.border_strong)] {
+            assert!(have == at(&format!("phone.dark.{name}")), "phone.dark.{name}");
+        }
+        use crate::metrics as m;
+        for (name, have) in [("small", m::RADIUS_SMALL), ("button", m::RADIUS_CONTROL), ("card", m::RADIUS_CARD),
+            ("message", m::RADIUS_MESSAGE), ("sheet", crate::phone_style::SHEET)] {
+            assert_eq!(doc["shape"][name].as_integer(), Some(have as i64), "shape.{name}");
+        }
+    }
 }

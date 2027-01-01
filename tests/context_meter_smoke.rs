@@ -139,7 +139,7 @@ fn quick_context_only_loads_details_on_more() {
 #[test]
 fn subagents_popover_lists_the_viewed_sessions_children() {
     let (texts, log) = run("subagents", r#"[{"t":1.5,"type":"tap","key":"location-subagents","wait_s":5}]"#, true);
-    for expected in ["Subagents (2)", "Subagents · 1/2", "1/2 subagents", "Background research", "Review findings", "scout"] {
+    for expected in ["Subagents (2)", "Subagents · 1/2", "Background research", "Review findings", "scout"] {
         assert!(texts.iter().any(|t| t.contains(expected)), "missing {expected}: {texts:?}");
     }
     assert!(!texts.iter().any(|t| t.contains("parent session")), "the parent/back row is still in the popover: {texts:?}");

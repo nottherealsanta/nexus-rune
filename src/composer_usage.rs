@@ -144,7 +144,7 @@ fn local_date(secs: f64) -> String {
 }
 
 fn panel(t: &Tokens) -> El {
-    col().w_full().padding(12.0).gap(7.0).radius(9.0).fill(t.panel).border(1.0, t.border)
+    col().w_full().padding(12.0).gap(7.0).radius(crate::metrics::RADIUS_CARD).fill(t.panel).border(1.0, t.border)
 }
 
 fn heading(label: &str, t: &Tokens) -> El { text(label.to_owned()).font(BASE_MED).color(t.text) }
