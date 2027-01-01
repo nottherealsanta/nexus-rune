@@ -499,11 +499,23 @@ pub fn live_at(model: &Model, v: &View) -> Vec<Row> {
     flat
 }
 
+fn chat_day_of(created: f64) -> String {
+    fmt::local_ymd(created).map_or_else(String::new, |(y, m, d)| format!("{y:04}-{m:02}-{d:02}"))
+}
+
+fn push_chat_day(flat: &mut Vec<Row>, last: &mut Option<String>, day: String) {
+    if day.is_empty() || last.as_deref() == Some(day.as_str()) { return; }
+    last.replace(day.clone());
+    flat.push(Row::Divider { key: format!("chat-date:{day}"), text: day });
+}
+
 fn build_inner(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded: &HashSet<String>, time_format: &str, now: f64, live: bool) -> Vec<Row> {
     let name = name_fn;
     let sid = v.session_id.as_str();
     let busy = model.busy(sid);
     let chat_session = model.sessions.get(sid).is_some_and(|s| s.kind == "chat");
+    let mut chat_day: Option<String> = None;
+    let mut chat_answer = false;
     let msgs = &v.messages;
     let mut results: HashMap<&str, (&str, bool, Option<&str>, &[ImagePart], Option<&Value>)> = HashMap::new();
     for m in msgs {
@@ -681,10 +693,23 @@ fn build_inner(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded
                     }).unwrap_or_default());
                     let images = msg.parts.iter().filter_map(|p| match p { Part::Image { name, data_url, artifact, mime } => Some(ImagePart { name: name.clone(), data_url: data_url.clone(), artifact: artifact.clone(), mime: mime.clone() }), _ => None }).collect();
                     let chat = chat_session.then(|| crate::whatsapp::Chat { parsed: crate::whatsapp::parse(&text) });
+                    if chat_session && !hide {
+                        let day = chat.as_ref().and_then(|c| c.parsed.as_ref()).and_then(|p| p.day()).map(str::to_owned)
+                            .unwrap_or_else(|| chat_day_of(msg.created));
+                        push_chat_day(&mut flat, &mut chat_day, day);
+                        chat_answer = false;
+                    }
                     flat.push(Row::User { key: msg.id.clone(), text, inline, images, meta: meta.join(" · "), turn, folded: summary, chat });
                 }
             }
             "assistant" if !hide => {
+                if chat_session && msg.parts.iter().any(|p| !matches!(p, Part::Text { text, .. } if text.trim().is_empty())) {
+                    push_chat_day(&mut flat, &mut chat_day, chat_day_of(msg.created));
+                    if !chat_answer {
+                        flat.push(Row::Divider { key: format!("chat-answer:{}", msg.id), text: crate::whatsapp::answer_name().to_owned() });
+                        chat_answer = true;
+                    }
+                }
                 for (i, p) in msg.parts.iter().enumerate() {
                     let key = format!("{}-{i}", msg.id);
                     match p {
@@ -774,6 +799,11 @@ fn build_inner(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded
     }
     while compact_at < compact_rows.len() {
         emit_compact(&mut flat, &mut compact_at);
+    }
+    if live && chat_session && !chat_answer && model.streaming.get(sid).is_some_and(|st|
+        !st.reasoning.trim().is_empty() || !st.text.is_empty() || !st.tools.is_empty()) {
+        push_chat_day(&mut flat, &mut chat_day, chat_day_of(now));
+        flat.push(Row::Divider { key: format!("chat-answer-live:{sid}"), text: crate::whatsapp::answer_name().to_owned() });
     }
     if live { append_live(model, v, sid, &waiting_calls, &mut flat); }
     group(flat, busy)
@@ -1908,14 +1938,28 @@ mod run_started_tests {
         let bad = "not a fenced WhatsApp message";
         m.apply_history("c", &json!({"messages": [
             {"id": "u1", "seq": 1, "role": "user", "created": 2.0, "parts": [{"type": "text", "text": good}]},
-            {"id": "u2", "seq": 2, "role": "user", "created": 3.0, "parts": [{"type": "text", "text": bad}]}
+            {"id": "a1", "seq": 2, "role": "assistant", "created": 3.0, "parts": [
+                {"type": "tool_call", "id": "c1", "name": "bash", "arguments": "{\"command\":\"ls\"}"},
+                {"type": "text", "text": "first answer part"}]},
+            {"id": "t1", "seq": 3, "role": "tool", "created": 3.1, "parts": [
+                {"type": "tool_result", "call_id": "c1", "output": "ok"}]},
+            {"id": "a2", "seq": 4, "role": "assistant", "created": 3.2, "parts": [{"type": "text", "text": "second answer part"}]},
+            {"id": "u2", "seq": 5, "role": "user", "created": 3.3, "parts": [{"type": "text", "text": bad}]}
         ], "turns": []}));
         let rows = build(&m, m.view.as_ref().unwrap(), &|r| r.to_owned(), &HashSet::new(), "24h");
         assert!(!rows.iter().any(|r| matches!(r, Row::Footer { .. })), "chat messages do not get prompt footers");
-        let Row::User { text, chat, .. } = &rows[0] else { panic!("{rows:?}") };
+        let dates: Vec<&str> = rows.iter().filter_map(|r| match r { Row::Divider { key, text } if key.starts_with("chat-date:") => Some(text.as_str()), _ => None }).collect();
+        assert_eq!(dates, ["2027-01-01", "1970-01-01"], "a day line before each new day: {rows:?}");
+        let answers: Vec<&str> = rows.iter().filter_map(|r| match r { Row::Divider { key, text } if key.starts_with("chat-answer:") => Some(text.as_str()), _ => None }).collect();
+        assert_eq!(answers, ["Nexus"], "one name above each answer, once across its tool rows and text");
+        let answer_at = rows.iter().position(|r| matches!(r, Row::Divider { key, .. } if key.starts_with("chat-answer:"))).unwrap();
+        let tool_at = rows.iter().position(|r| matches!(r, Row::Activity { .. })).unwrap();
+        let text_at = rows.iter().position(|r| matches!(r, Row::Text { text, .. } if text == "first answer part")).unwrap();
+        assert!(answer_at < tool_at && tool_at < text_at, "Nexus sits above the answer's tool rows: {rows:?}");
+        let Row::User { text, chat, .. } = rows.iter().find(|r| matches!(r, Row::User { key, .. } if key == "u1")).unwrap() else { panic!("{rows:?}") };
         assert_eq!(text, good);
         assert_eq!(chat.as_ref().and_then(|c| c.parsed.as_ref()).map(|p| p.text.as_str()), Some("the text"));
-        let Row::User { text, chat, .. } = &rows[1] else { panic!("{rows:?}") };
+        let Row::User { text, chat, .. } = rows.iter().find(|r| matches!(r, Row::User { key, .. } if key == "u2")).unwrap() else { panic!("{rows:?}") };
         assert_eq!(text, bad);
         assert!(chat.as_ref().is_some_and(|c| c.parsed.is_none()), "malformed text keeps its raw text");
     }

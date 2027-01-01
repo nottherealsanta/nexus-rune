@@ -48,6 +48,17 @@ pub struct Message {
     pub quoted: Option<Quoted>,
 }
 
+impl Message {
+    /// The calendar day of the stored `YYYY-MM-DD HH:MM` timestamp.
+    pub fn day(&self) -> Option<&str> { self.time.as_deref().and_then(|t| t.get(..10)) }
+
+    /// The clock part of the stored `YYYY-MM-DD HH:MM` timestamp.
+    pub fn clock(&self) -> Option<&str> { self.time.as_deref().and_then(|t| t.get(11..16)) }
+}
+
+/// The name shown for Nexus's own answers in a channel chat; real agent names come later.
+pub fn answer_name() -> &'static str { "Nexus" }
+
 fn unescape(value: &str) -> String {
     value.replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
@@ -164,6 +175,8 @@ mod tests {
         assert_eq!(m.role, Role::Owner);
         assert_eq!(m.role.mark(), Some("You"));
         assert_eq!(m.time.as_deref(), Some("2027-01-01 21:47"));
+        assert_eq!(m.day(), Some("2027-01-01"));
+        assert_eq!(m.clock(), Some("21:47"));
         assert!(m.answer);
         assert_eq!(m.text, "the text");
         assert_eq!(m.quoted, Some(Quoted { sender: "Nexus".into(), from_nexus: true, text: "quoted text".into() }));
@@ -177,6 +190,8 @@ mod tests {
         assert_eq!(m.role, Role::Approved);
         assert_eq!(m.role.mark(), Some("Approved"));
         assert_eq!(m.time, None);
+        assert_eq!(m.day(), None);
+        assert_eq!(m.clock(), None);
         assert!(!m.answer);
         assert_eq!(m.text, "hello");
         assert_eq!(m.quoted, None);
@@ -203,6 +218,11 @@ mod tests {
         ] {
             assert!(parse(raw).is_none(), "{raw}");
         }
+    }
+
+    #[test]
+    fn the_answer_sender_name_comes_from_one_place() {
+        assert_eq!(answer_name(), "Nexus");
     }
 
     #[test]

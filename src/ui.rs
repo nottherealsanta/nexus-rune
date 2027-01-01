@@ -2271,7 +2271,8 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                             .child(text(mark).font(MONO).color(if answer { t.secondary } else { t.muted })));
                     }
                     if let Some(time) = &parsed.time {
-                        head = head.child(text(time.clone()).font(META).color(t.muted));
+                        let shown = parsed.clock().unwrap_or(time);
+                        head = head.child(text(shown.to_owned()).font(META).color(t.muted).help(time.clone()));
                     }
                     content = content.child(head);
                     if let Some(q) = &parsed.quoted {
@@ -2601,10 +2602,21 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                 card
             }
         }
-        Row::Divider { text: label, .. } => row().w_full().px(16.0).py(4.0).gap(10.0).center_y().key("carried-divider")
-            .child(el().grow(1.0).h(1.0).fill(t.border))
-            .child(text(label.clone()).font(META).color(t.muted))
-            .child(el().grow(1.0).h(1.0).fill(t.border)),
+        Row::Divider { key, text: label } => {
+            if key.starts_with("chat-answer:") || key.starts_with("chat-answer-live:") {
+                col().w_full().px(16.0).pt(8.0).child(text(label.clone()).font(BASE_MED).color(t.text).key(format!("{key}:name")))
+            } else if key.starts_with("chat-date:") {
+                row().w_full().px(16.0).py(4.0).gap(10.0).center_y().key(format!("{key}:line"))
+                    .child(el().grow(1.0).h(1.0).fill(t.border))
+                    .child(text(label.clone()).font(META).color(t.muted))
+                    .child(el().grow(1.0).h(1.0).fill(t.border))
+            } else {
+                row().w_full().px(16.0).py(4.0).gap(10.0).center_y().key("carried-divider")
+                    .child(el().grow(1.0).h(1.0).fill(t.border))
+                    .child(text(label.clone()).font(META).color(t.muted))
+                    .child(el().grow(1.0).h(1.0).fill(t.border))
+            }
+        }
         Row::Compacting { key: row_key, text: message, action } => {
             let active = row_key.starts_with("compacting:");
             let stopped = matches!(action, Some(rows::CompactionAction::Remove { .. }));
