@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::app::State;
 use crate::fmt;
 use crate::icons as ic;
-use crate::resources::{self, BrowserTab, Kind, SubagentEntry, TabState};
+use crate::resources::{self, BrowserTab, Kind, SharedEntry, SubagentEntry, TabState};
 use crate::theme::{Tokens, agent_color};
 use crate::ui::{BASE, BASE_MED, META, MONO};
 
@@ -304,6 +304,7 @@ fn mark(k: &Kit, t: &Tokens, state: &str, color: rune::Color) -> El {
 
 struct View<'a> {
     kernels: Vec<&'a Value>,
+    shared: Vec<&'a SharedEntry>,
     jobs: Vec<&'a Value>,
     tabs: Vec<&'a BrowserTab>,
     subagents: Vec<SubagentEntry>,
@@ -311,13 +312,14 @@ struct View<'a> {
 
 impl View<'_> {
     fn total(&self) -> usize {
-        self.kernels.len() + self.jobs.len() + self.tabs.len() + self.subagents.len()
+        self.kernels.len() + self.shared.len() + self.jobs.len() + self.tabs.len() + self.subagents.len()
     }
 }
 
 fn view(s: &State, kind: Kind) -> View<'_> {
     View {
         kernels: if kind.kernels() { resources::view_kernels(s) } else { Vec::new() },
+        shared: if kind.kernels() { resources::view_shared(s).iter().collect() } else { Vec::new() },
         jobs: if kind.jobs() { resources::view_jobs(s) } else { Vec::new() },
         tabs: if kind.tabs() { resources::view_tabs(s) } else { Vec::new() },
         subagents: if kind.subagents() { resources::view_subagents(s) } else { Vec::new() },
@@ -340,6 +342,57 @@ fn session_link(s: &State, id: &str, key: String, t: &Tokens) -> El {
         .label(format!("Open session {title}")).focusable(true)
         .child(text(title).font(BASE).color(t.accent).truncate().shrink().min_w(0.0))
         .on_press(move |s: &mut State| { crate::app::open_session(s, target.clone()); })
+}
+
+/// A count with thousands separators: `1,204`.
+fn grouped(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 { out.push(','); }
+        out.push(ch);
+    }
+    out
+}
+
+/// A shared value's quiet shape: `list, 42 items`, `str, 1,204 characters`, `int`.
+fn shared_shape(e: &SharedEntry) -> String {
+    let unit = |n: u64, one: &'static str, many: &'static str| format!("{} {}", grouped(n), if n == 1 { one } else { many });
+    match (e.kind.as_str(), e.size) {
+        ("list" | "dict", Some(n)) => format!("{}, {}", e.kind, unit(n, "item", "items")),
+        ("str", Some(n)) => format!("{}, {}", e.kind, unit(n, "character", "characters")),
+        _ => e.kind.clone(),
+    }
+}
+
+fn shared_detail(s: &State, e: &SharedEntry) -> String {
+    let mut parts = vec![shared_shape(e)];
+    if !e.writer.is_empty() { parts.push(session_label(s, &e.writer)); }
+    let when = fmt::ago(e.written, s.now);
+    if !when.is_empty() { parts.push(when); }
+    parts.join(" · ")
+}
+
+fn shared_panel(s: &State, k: &Kit, t: &Tokens, e: &SharedEntry) -> El {
+    let mut body = col().w_full().gap(6.0);
+    body = body.child(row().w_full().gap(10.0).center_y().key("resource-shared-detail-head")
+        .child(mark(k, t, "idle", t.faint))
+        .child(text(e.name.clone()).font(BASE_MED).color(t.text).truncate().shrink().min_w(0.0))
+        .child(el().grow(1.0))
+        .child(text(e.kind.clone()).font(META).color(t.muted).shrink()));
+    if e.writer.is_empty() {
+        body = body.child(field_row("Writer", "Unknown", false, t));
+    } else {
+        body = body.child(row().w_full().gap(10.0).center_y()
+            .child(text("Writer".to_owned()).font(META).color(t.muted).w(104.0).shrink())
+            .child(session_link(s, &e.writer, format!("resource-shared-writer-{}", e.writer), t).grow(1.0).shrink().min_w(0.0)));
+    }
+    let when = fmt::ago(e.written, s.now);
+    body = body.child(field_row("Written", if when.is_empty() { "Unknown" } else { &when }, false, t));
+    body = body.child(field_row("Size", &format!("{} bytes", grouped(e.bytes)), false, t));
+    let preview = if e.preview.is_empty() { "None".to_owned() } else { e.preview.clone() };
+    body = body.child(field_row("Preview", &preview, true, t));
+    body
 }
 
 /// A kernel's information panel: header, times, who uses it, variables, recent cells and delete.
@@ -445,10 +498,13 @@ fn details(s: &State, k: &Kit, t: &Tokens, v: &View, index: usize, compact: bool
     block = block.key("resource-details");
     if let Some(kern) = v.kernels.get(index) {
         block = block.child(kernel_panel(s, k, t, kern));
-    } else if index >= v.kernels.len() && index < v.kernels.len() + v.jobs.len() {
-        let job = v.jobs.get(index - v.kernels.len())?;
+    } else if index >= v.kernels.len() && index < v.kernels.len() + v.shared.len() {
+        let shared = v.shared.get(index - v.kernels.len())?;
+        block = block.child(shared_panel(s, k, t, shared));
+    } else if index >= v.kernels.len() + v.shared.len() && index < v.kernels.len() + v.shared.len() + v.jobs.len() {
+        let job = v.jobs.get(index - v.kernels.len() - v.shared.len())?;
         for (label, value, mono) in job_fields(s, job) { block = block.child(field_row(&label, &value, mono, t)); }
-    } else if let Some(tab) = index.checked_sub(v.kernels.len() + v.jobs.len()).and_then(|i| v.tabs.get(i)) {
+    } else if let Some(tab) = index.checked_sub(v.kernels.len() + v.shared.len() + v.jobs.len()).and_then(|i| v.tabs.get(i)) {
         for (label, value, mono) in tab_fields(s, tab) { block = block.child(field_row(&label, &value, mono, t)); }
         let h = 200.0;
         let mut preview = el().key(format!("resource-tab-preview-{}", tab.id)).w_full().h(h).items_center().justify_center();
@@ -508,6 +564,23 @@ fn rows(s: &State, k: &Kit, t: &Tokens, kind: Kind, selected: usize, v: &View, c
         list.push(r);
         add_details(&mut list, &mut pending_details, index);
     }
+    if kind.kernels() && !v.shared.is_empty() {
+        list.push(section(t, &ic::LAYERS, format!("Shared data ({})", v.shared.len()), None, "resources-shared-head"));
+    }
+    for (i, shared) in v.shared.iter().enumerate() {
+        let index = v.kernels.len() + i;
+        let id = shared.name.clone();
+        let mut r = entry(format!("resource-shared-{id}"), format!("Shared data {id}"), index == selected, t, compact)
+            .child(mark(k, t, "idle", t.faint))
+            .child(two_line(
+                text(id).font(BASE).color(t.text).truncate().shrink().min_w(0.0),
+                detail_text(shared_detail(s, shared), t.muted),
+            ));
+        r = r.on_press(move |s: &mut State| { s.resources.selected = index; resources::toggle_expanded(s, index); });
+        if index == selected { r = r.fill(t.row_selected); }
+        list.push(r);
+        add_details(&mut list, &mut pending_details, index);
+    }
     if kind.jobs() && with_sections {
         let running = v.jobs.iter().filter(|j| resources::job_active(j)).count();
         let live = (running > 0).then(|| format!("{running} running"));
@@ -521,7 +594,7 @@ fn rows(s: &State, k: &Kit, t: &Tokens, kind: Kind, selected: usize, v: &View, c
         let exit = job.get("exit_code").and_then(Value::as_i64);
         let dur = job.get("duration_s").and_then(Value::as_f64).unwrap_or(0.0);
         let command = job.get("command").and_then(Value::as_str).unwrap_or("").to_owned();
-        let index = v.kernels.len() + i;
+        let index = v.kernels.len() + v.shared.len() + i;
         let status_tone = if running { t.accent } else if status == "error" { t.error.alpha(0.75) } else { t.faint };
         let title_tone = if running { t.text } else { t.faint };
         let detail_tone = if running { t.secondary } else { t.faint };
@@ -593,7 +666,7 @@ fn rows(s: &State, k: &Kit, t: &Tokens, kind: Kind, selected: usize, v: &View, c
         if v.tabs.is_empty() { list.push(empty_row(t, "No browser tabs.", "resources-tabs-empty")); }
     }
     for (i, tab) in v.tabs.iter().enumerate() {
-        let index = v.kernels.len() + v.jobs.len() + i;
+        let index = v.kernels.len() + v.shared.len() + v.jobs.len() + i;
         let (fid, cid, oid) = (tab.id.clone(), tab.id.clone(), tab.id.clone());
         let state = resources::tab_state(s, tab);
         let live = state != TabState::Background;
