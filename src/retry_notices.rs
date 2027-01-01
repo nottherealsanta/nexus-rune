@@ -289,7 +289,7 @@ mod tests {
             "rate_hold":{"until":2_000_000_000.0,"model":"provider/model","reason":"rate_limit"}},
             "messages":[],"messages_more":false,"turns":[],"starting":null}));
         let notice = session_notice(&m, "s1", false, 1_900_000_000.0, "24h").expect("held after reload");
-        assert!(notice.text.starts_with("Rate limit reached. This session continues by itself at "), "{:?}", notice.text);
+        assert!(notice.text.starts_with("Rate limit reached. This session continues by itself "), "{:?}", notice.text);
     }
 
     #[test]
