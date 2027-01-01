@@ -120,11 +120,11 @@ pub fn hold_notice(h: &crate::model::RateHold, now: f64, time_format: &str) -> R
             let time = crate::fmt::clock_with(until, time_format);
             let today = crate::fmt::local_ymd(now);
             let day = crate::fmt::local_ymd(until);
-            let when = if day == today { time }
-                else if day == today.map(next_day) { format!("Tomorrow {time}") }
-                else if let Some((y, m, d)) = day { format!("{y}-{m:02}-{d:02} {time}") }
-                else { time };
-            format!("Rate limit reached. This session continues by itself at {when}. Sub agent reports are kept.")
+            let when = if day == today { format!("at {time}") }
+                else if day == today.map(next_day) { format!("tomorrow at {time}") }
+                else if let Some((y, m, d)) = day { format!("on {y}-{m:02}-{d:02} at {time}") }
+                else { format!("at {time}") };
+            format!("Rate limit reached. This session continues by itself {when}. Sub agent reports are kept.")
         }
         None => "Rate limit reached. Sub agent reports are kept. Send a message to continue.".to_owned(),
     };
@@ -273,7 +273,7 @@ mod tests {
             && crate::fmt::local_ymd(t + 86400.0) == crate::fmt::local_ymd(t).map(next_day));
         let at = crate::fmt::clock_with(now + 86400.0, "24h");
         assert_eq!(hold_notice(&hold(Some(now + 86400.0)), now, "24h").text,
-            format!("Rate limit reached. This session continues by itself at Tomorrow {at}. Sub agent reports are kept."));
+            format!("Rate limit reached. This session continues by itself tomorrow at {at}. Sub agent reports are kept."));
 
         assert_eq!(hold_notice(&hold(Some(now - 10.0)), now, "24h").text, "Rate limit reached. Continuing shortly.");
         assert_eq!(hold_notice(&hold(None), now, "24h").text,
