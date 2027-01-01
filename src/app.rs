@@ -391,6 +391,8 @@ pub struct State {
     pub wait_note: Option<(String, TextEdit)>,
     /// The `turn.go_to` picker, while open.
     pub turn_picker: Option<crate::commands::TurnPicker>,
+    /// The General New conversation picker, while open.
+    pub general_picker: Option<crate::general_agents::PickerState>,
     /// Each timeline's measured layout for the message rail and scroll bar, by scroll key.
     pub rail: HashMap<String, crate::timeline_rail::Measure>,
     pub timeline_scrolls: std::rc::Rc<std::cell::RefCell<crate::scroll_follow::Memory>>,
@@ -665,6 +667,7 @@ impl State {
             wait_idx: 0,
             wait_note: None,
             turn_picker: None,
+            general_picker: None,
             rail: HashMap::new(),
             timeline_scrolls: Default::default(),
             first_prompt_sessions: HashSet::new(),
@@ -1113,6 +1116,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 load_config(s);
                 load_manager(s);
                 load_chat_sessions(s);
+                crate::general_agents::load(s);
                 if let Some(p) = s.project.clone() { load_worktrees(s, &p); }
                 if !s.is_phone() { crate::resources::load(s); }
                 load_selected(s);
@@ -1176,6 +1180,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 }
             }
             load_chat_sessions(s);
+            crate::general_agents::load(s);
             crate::layout::prune(s);
             if s.project.as_ref().is_none_or(|p| !s.model.projects.contains_key(p)) {
                 s.project = s.model.ordered_projects().first().map(|p| p.id.clone());
@@ -1214,6 +1219,10 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 s.alerts.resynced(why);
             }
             if matches!(applied, Applied::Applied) {
+                if ty.starts_with("general.") {
+                    let reload = crate::general_agents::event(s, ty, v.get("data").unwrap_or(&Value::Null));
+                    if reload { crate::general_agents::load(s); }
+                }
                 if ty == "session.archived" {
                     let ids = v.pointer("/data/sessions").and_then(Value::as_array).into_iter().flatten()
                         .filter_map(Value::as_str).map(str::to_owned).collect();
@@ -2054,6 +2063,10 @@ pub const AUTO_FOCUS: bool = !cfg!(target_os = "android");
 
 /// "New session": the current project's composer with no session open (NSH's new-session view).
 pub fn start_new(s: &mut State, tx: &mut Tx) {
+    if s.general && s.model.general.has_agents() {
+        crate::general_agents::picker(s, tx);
+        return;
+    }
     show_new(s);
     tx.focus("composer", false);
 }
@@ -2220,7 +2233,7 @@ pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn leader_allowed(s: &State) -> bool {
     s.centre == Centre::Session
         && crate::terminal::active_id(s).is_none()
-        && s.palette.is_none() && s.quick_open.is_none() && s.switcher.is_none() && s.turn_picker.is_none() && s.picker.is_none()
+        && s.palette.is_none() && s.quick_open.is_none() && s.switcher.is_none() && s.turn_picker.is_none() && s.general_picker.is_none() && s.picker.is_none()
         && s.inspector.is_none() && s.projects_overview.is_none() && !s.resources.open
         && s.row_menu.is_none() && !s.usage_open && s.needs.is_none() && !s.onboarding.open && s.image_edit.is_none()
         && s.btw.is_none() && !s.automations.open && !s.scheduled.open
@@ -2246,6 +2259,10 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // An incompatible Core blocks every action; the dialog clears itself when Core changes.
     if matches!(s.conn, Conn::Incompatible { .. }) { return true; }
+    if s.general_picker.is_some() {
+        crate::general_agents::picker_key(s, ev, tx);
+        return true;
+    }
     if crate::commands::palette_unfocused_key(s, ev, tx) { return true; }
     // The alert's full text and the retry history are top layers (`alert.dismiss` / `alert.cancel`).
     if let Some(a) = s.alerts.detail.clone() {
@@ -2356,7 +2373,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::commands::dispatch_waiting_key(s, ev, tx) { return true; }
     // With no control focused and no overlay or Settings in the way, the timeline's keys act
     // (NSH's `timelineKeysActive`).
-    let modal = s.centre != Centre::Session || s.palette.is_some() || s.quick_open.is_some() || s.switcher.is_some() || s.turn_picker.is_some()
+    let modal = s.centre != Centre::Session || s.palette.is_some() || s.quick_open.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.general_picker.is_some()
         || s.picker.is_some() || s.inspector.is_some() || s.projects_overview.is_some()
         || s.resources.open || s.row_menu.is_some() || s.usage_open || s.needs.is_some() || s.onboarding.open || s.image_edit.is_some()
         || s.btw.is_some() || s.automations.open || s.scheduled.open

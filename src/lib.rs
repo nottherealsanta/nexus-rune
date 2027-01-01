@@ -47,6 +47,8 @@ pub mod splash;
 pub mod saved_list;
 pub mod saved_drafts;
 pub mod fmt;
+pub mod general_agents;
+pub mod general_input;
 mod fonts;
 pub mod git_actions;
 pub mod git_history;

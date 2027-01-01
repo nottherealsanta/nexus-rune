@@ -36,31 +36,69 @@ struct Fixture {
     refuse_chats: bool,
     running_chat: bool,
     manager_busy: bool,
+    agents: bool,
+    broken_agent: bool,
+    choice_status: u16,
+    live_agents: bool,
+    agent_loads: Arc<AtomicUsize>,
 }
 
 impl Fixture {
     fn projects(names: &[&'static str]) -> Self {
-        Fixture { projects: names.to_vec(), sessions: true, chats: false, refuse_chats: false, running_chat: false, manager_busy: false }
+        Fixture { projects: names.to_vec(), sessions: true, chats: false, refuse_chats: false, running_chat: false, manager_busy: false,
+            agents: false, broken_agent: false, choice_status: 0, live_agents: false, agent_loads: Arc::new(AtomicUsize::new(0)) }
     }
     fn with_chats(mut self) -> Self { self.chats = true; self }
     fn refusing_chats(mut self) -> Self { self.chats = false; self.refuse_chats = true; self }
     fn empty_sessions(mut self) -> Self { self.sessions = false; self.chats = false; self }
     fn running(mut self) -> Self { self.running_chat = true; self }
     fn manager_busy(mut self) -> Self { self.manager_busy = true; self }
+    fn with_agents(mut self) -> Self { self.agents = true; self }
+    fn with_broken_agent(mut self) -> Self { self.agents = true; self.broken_agent = true; self }
+    fn refusing_choice(mut self, status: u16) -> Self { self.choice_status = status; self }
+    fn with_live_agents(mut self) -> Self { self.agents = true; self.live_agents = true; self }
+}
+
+fn annie_session(id: &str, busy: bool) -> Value {
+    json!({"id":id,"project_id":null,"kind":"manager","general_agent":"annie","title":"Annie","agent":"build","model":"m/one","effort":"high",
+        "status":if busy { "busy" } else { "idle" },"revision":2,"created":2.0,"updated":2.0,"last_user":2.0,"archived":false,"tools":[],"disabled_tools":[]})
+}
+
+fn manager_session_for(id: &str, fixture: &Fixture) -> Value {
+    let mut session = if id == "m1" { manager_session(fixture.manager_busy) } else { annie_session(id, false) };
+    if fixture.agents { session["general_agent"] = json!(if id == "m1" { "nex" } else { "annie" }); }
+    session
 }
 
 fn meta_for(id: &str, fixture: &Fixture) -> Option<Value> {
     match id {
         "s1" if fixture.projects.contains(&"p1") => Some(project_session("s1", "p1")),
         "s2" if fixture.projects.contains(&"p2") => Some(project_session("s2", "p2")),
-        "m1" => Some(manager_session(fixture.manager_busy)),
+        "m1" => Some(manager_session_for("m1", fixture)),
+        "m2" | "new-annie" | "new-nex" if fixture.agents => Some(manager_session_for(id, fixture)),
         "c1" if fixture.chats && !fixture.refuse_chats => Some(chat_session(fixture.running_chat)),
         _ => None,
     }
 }
 
+const ANNIE_INPUT: &str = "<soul>\nYou are Annie: warm, sassy and quick.\n</soul>\n<user_view>\nThe user is looking at General.\n</user_view>\n<user_said source=\"typed\">\nWhat's on today?\n</user_said>";
+const ANNIE_ASKED: &str = "<soul>\nYou are Annie: warm, sassy and quick.\n</soul>\n<user_said source=\"forwarded\">\nwhere are my keys?\n</user_said>\n<asked_by agent=\"knuth\">\nKnuth wrote this for the user. Do what serves the user's words above.\nfind the keys\n</asked_by>";
+
 fn open_body(session: Value) -> String {
     let id = session["id"].as_str().unwrap_or_default();
+    if id == "m2" {
+        return serde_json::to_string(&json!({"session": session,
+            "messages":[
+                {"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":ANNIE_INPUT}]},
+                {"id":"a1","seq":2,"role":"assistant","created":3.0,"parts":[{"type":"text","text":"Here is your day: tea and a walk."}]},
+                {"id":"u2","seq":3,"role":"user","created":4.0,"parts":[{"type":"text","text":ANNIE_ASKED}]},
+                {"id":"a2","seq":4,"role":"assistant","created":5.0,"parts":[{"type":"text","text":"Knuth says they are on the kitchen table."}]}
+            ],
+            "messages_more":false,"turns":[],"starting":null})).unwrap();
+    }
+    if id.starts_with("new-") {
+        return serde_json::to_string(&json!({"session": session, "messages":[], "messages_more":false, "turns":[], "starting":null})).unwrap();
+    }
     let text = match id {
         "s1" | "s2" => "Project timeline text",
         "m1" => "Plan the release",
@@ -89,9 +127,29 @@ fn answer(mut stream: TcpStream, fixture: Fixture, log: Arc<Mutex<Vec<String>>>)
     let line = request.lines().next().unwrap_or_default().to_owned();
     let method = line.split_whitespace().next().unwrap_or_default().to_owned();
     let path = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
-    log.lock().unwrap().push(format!("{method} {path}"));
+    let req_body = request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    if req_body.is_empty() { log.lock().unwrap().push(format!("{method} {path}")); }
+    else { log.lock().unwrap().push(format!("{method} {path} {req_body}")); }
     let path_only = path.split('?').next().unwrap_or(&path);
     if method != "GET" {
+        if path_only.starts_with("/api/general/agents/") && path_only.ends_with("/session") {
+            let id = path_only.trim_start_matches("/api/general/agents/").trim_end_matches("/session");
+            if fixture.choice_status != 0 {
+                let (status, body) = if fixture.choice_status == 404 {
+                    ("404 Not Found", r#"{"error":"unknown general agent \"annie\""}"#.to_owned())
+                } else {
+                    ("409 Conflict", r#"{"error":"a turn is running for this agent","code":"agent_busy"}"#.to_owned())
+                };
+                let _ = write!(stream, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                return;
+            }
+            let new = req_body.contains("\"new\":true") || req_body.contains("\"new\": true");
+            let sid = if new { format!("new-{id}") } else if id == "annie" { "m2".to_owned() } else { "m1".to_owned() };
+            let session = manager_session_for(&sid, &fixture);
+            let body = serde_json::to_string(&session).unwrap();
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+            return;
+        }
         let meta = if path_only == "/api/terminal" {
             serde_json::to_string(&json!({"id":"t2","name":"General shell","status":"running","project_id":"p1","workspace":"/tmp/nexus-rune-general/p1","created":1.0,"rows":24,"cols":80})).unwrap()
         } else { "{}".to_owned() };
@@ -109,6 +167,18 @@ fn answer(mut stream: TcpStream, fixture: Fixture, log: Arc<Mutex<Vec<String>>>)
         return;
     }
     if path_only == "/api/event" {
+        if fixture.live_agents {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"stream-general\"}\n\n");
+            let _ = stream.flush();
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            let e1 = json!({"seq":10,"time":2.0,"type":"general.agents","session_id":null,"data":{},"id":10});
+            let _ = write!(stream, "event: general.agents\ndata: {e1}\n\n");
+            let e2 = json!({"seq":11,"time":2.1,"type":"general.agent","session_id":null,"data":{"id":"annie","running":true,"session_id":"m2"},"id":11});
+            let _ = write!(stream, "event: general.agent\ndata: {e2}\n\n");
+            let _ = stream.flush();
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            return;
+        }
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {\"stream_id\":\"stream-general\"}\n\n");
         return;
     }
@@ -122,7 +192,8 @@ fn answer(mut stream: TcpStream, fixture: Fixture, log: Arc<Mutex<Vec<String>>>)
         let mut sessions = Vec::new();
         if fixture.sessions {
             for (i, id) in fixture.projects.iter().enumerate() { sessions.push(project_session(&format!("s{}", i + 1), id)); }
-            sessions.push(manager_session(fixture.manager_busy));
+            sessions.push(manager_session_for("m1", &fixture));
+            if fixture.agents { sessions.push(manager_session_for("m2", &fixture)); }
         }
         serde_json::to_string(&json!({
             "watermark":{"generation":"log_general","head":1,"head_cursor":"log_general:1","floor":0},
@@ -134,6 +205,25 @@ fn answer(mut stream: TcpStream, fixture: Fixture, log: Arc<Mutex<Vec<String>>>)
         r#"{"values":{},"revision":"rev1"}"#.into()
     } else if path_only == "/api/manager" {
         r#"{"enabled":true,"call":null}"#.into()
+    } else if path_only == "/api/general/agents" {
+        if fixture.agents {
+            let loads = fixture.agent_loads.fetch_add(1, Ordering::SeqCst);
+            let mut agents = vec![
+                json!({"id":"nex","name":"Nex","description":"Coding sessions and everything on the computer","model":null,"effort":null,"color":"#c96442",
+                    "toolboxes":["sessions","computer"],"builtin":true,"customized":false,"path":"/tmp/general/nex/agent.md","running":false,"session_id":"m1"}),
+                json!({"id":"annie","name":"Annie","description":"Everyday things: where you are, cabs, food, meetings","model":"m/one","effort":"high","color":"#5e81ac",
+                    "toolboxes":["web","location"],"builtin":true,"customized":false,"path":"/tmp/general/annie/agent.md","running":false,"session_id":"m2"}),
+                json!({"id":"knuth","name":"Knuth","description":"WhatsApp: your chats and your groups","model":"m/one","effort":"high","color":"#a3be8c",
+                    "toolboxes":["web","whatsapp"],"builtin":true,"customized":false,"path":"/tmp/general/knuth/agent.md","running":false,"session_id":"c1"}),
+            ];
+            if fixture.live_agents && loads >= 1 {
+                agents.push(json!({"id":"zed","name":"Zed","description":"Added on disk while General was open","model":"m/one","effort":"high",
+                    "toolboxes":["web"],"builtin":false,"customized":true,"path":"/tmp/general/zed/agent.md","running":false,"session_id":null}));
+            }
+            let mut problems = Vec::new();
+            if fixture.broken_agent { problems.push(json!({"id":"qa","path":"/tmp/general/qa/agent.md","error":"body is missing"})); }
+            serde_json::to_string(&json!({"agents":agents,"problems":problems,"toolboxes":[]})).unwrap()
+        } else { String::new() }
     } else if path_only.starts_with("/api/project/") && path_only.ends_with("/worktrees") {
         r#"{"worktrees":[]}"#.into()
     } else if path_only.starts_with("/api/session/") && path_only.ends_with("/open") {
@@ -190,6 +280,11 @@ impl Run {
         (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
     }
     fn moved(&self) -> bool { self.requests.iter().any(|r| r.starts_with("POST ") && r.contains("/move")) }
+    fn composer_focused(&self) -> bool {
+        self.elements.iter().any(|e| e["focused"] == true
+            && e["path"].as_str().is_some_and(|p| p.ends_with("/composer/scroll/input") || p == "composer/input"))
+    }
+    fn texts(&self) -> Vec<&str> { self.elements.iter().filter_map(|e| e["text"].as_str()).collect() }
 }
 
 fn run_in(dir: &std::path::Path, name: &str, script: &str, fixture: Fixture, session: Option<&str>, at: &str) -> Run {
@@ -249,7 +344,8 @@ fn view_all_sessions_in_the_manager_dropdown_list_general_and_the_rail_puts_gene
 
 #[test]
 fn general_is_the_diamond_first_tile_even_with_no_projects() {
-    let fixture = Fixture { projects: vec![], sessions: true, chats: true, refuse_chats: false, running_chat: false, manager_busy: false };
+    let fixture = Fixture { projects: vec![], sessions: true, chats: true, refuse_chats: false, running_chat: false, manager_busy: false,
+        agents: false, broken_agent: false, choice_status: 0, live_agents: false, agent_loads: Arc::new(AtomicUsize::new(0)) };
     let run = run_in_fresh("no-projects", "[]", fixture.clone(), None, "3.0");
     assert!(run.has_key(GENERAL) && !run.has_key("p1"), "General stays when there are no projects");
     let selected = run_in_fresh("no-projects-general", r#"[{"t":1.4,"type":"tap","key":"general"}]"#, fixture, None, "3.0");
@@ -384,4 +480,123 @@ fn a_kind_chat_error_leaves_the_manager_list_working() {
     assert!(els.has_key("m1"), "the Manager session is listed");
     assert!(!els.has_key("whatsapp-head"), "no WhatsApp group when Core refuses kind=chat");
     assert!(!els.elements.iter().any(|e| e["text"].as_str().is_some_and(|t| t.contains("kind must be"))), "no error is shown: {:?}", els.elements);
+}
+
+#[test]
+fn general_rows_show_the_agent_names_from_the_agents_list() {
+    let els = run("agent-rows", r#"[{"t":1.4,"type":"tap","key":"general"}]"#, Fixture::projects(&["p1"]).with_chats().with_agents());
+    assert_eq!(els.text_at("row-agent-m1"), "Nex", "the Nex conversation shows its agent's name");
+    assert_eq!(els.text_at("row-agent-m2"), "Annie", "the Annie conversation shows its agent's name");
+    assert_eq!(els.text_at("row-agent-c1"), "WhatsApp", "WhatsApp chats keep WhatsApp");
+    assert!(els.has_key("new-conversation"), "an agent list adds New conversation at the top of General");
+}
+
+#[test]
+fn new_conversation_picker_lists_usable_agents_skips_knuth_and_shows_broken_agents() {
+    let fixture = Fixture::projects(&["p1"]).with_agents().with_broken_agent();
+    let picker = run("picker-open", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"new-conversation"}]"#, fixture.clone());
+    assert!(picker.has_key("agent-choice:nex"), "Nex can be chosen: {:?}", picker.texts());
+    assert!(picker.has_key("agent-choice:annie"), "Annie can be chosen");
+    assert!(picker.has_text("Nex") && picker.has_text("Coding sessions and everything on the computer"));
+    assert!(picker.has_text("Annie") && picker.has_text("Everyday things: where you are, cabs, food, meetings"));
+    assert!(!picker.has_key("agent-choice:knuth") && !picker.has_text("Knuth"), "Knuth only works on WhatsApp and is not offered");
+    assert!(picker.has_key("agent-broken:qa"), "a broken agent is listed disabled with its error");
+    assert!(picker.has_text("body is missing"), "the broken agent's error is shown: {:?}", picker.texts());
+    assert_eq!(picker.keyed("agent-broken:qa").unwrap()["disabled"], true, "the broken row is disabled");
+    let escaped = run("picker-esc", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"new-conversation"},{"t":2.4,"type":"key","name":"Escape"}]"#, fixture.clone());
+    assert!(!escaped.has_key("agent-choice:nex"), "Escape closes the picker");
+    let shortcut = run("picker-shortcut", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"key","name":"n","cmd":true}]"#, fixture);
+    assert!(shortcut.has_key("agent-choice:nex") && shortcut.has_key("agent-broken:qa"),
+        "the new-session shortcut opens the picker while General is active: {:?}", shortcut.texts());
+}
+
+#[test]
+fn keyboard_chooses_an_agent_and_opens_a_new_conversation_with_the_composer_focused() {
+    let fixture = Fixture::projects(&["p1"]).with_agents();
+    let els = run("picker-key-enter", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"new-conversation"},{"t":2.4,"type":"key","name":"Down"},{"t":2.9,"type":"key","name":"Enter"}]"#, fixture.clone());
+    assert!(els.requests.iter().any(|r| r.starts_with("POST /api/general/agents/annie/session") && r.contains("\"new\":true")),
+        "the choice starts a new conversation: {:?}", els.requests);
+    assert!(els.has_key("new-annie") || els.has_text("Annie"), "the chosen agent's conversation opens: {:?}", els.texts());
+    assert_eq!(els.text_at("session-heading-name"), "Annie", "the conversation header reads the agent's name");
+    assert!(els.composer_focused(), "the cursor starts in the composer: {:?}",
+        els.elements.iter().filter(|e| e["focused"] == true).collect::<Vec<_>>());
+    let clicked = run("picker-click", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"new-conversation"},{"t":2.5,"type":"tap","key":"agent-choice:annie"}]"#, fixture);
+    assert!(clicked.requests.iter().any(|r| r.starts_with("POST /api/general/agents/annie/session") && r.contains("\"new\":true")));
+    assert!(clicked.composer_focused(), "clicking a choice also puts the cursor in the composer");
+}
+
+#[test]
+fn empty_general_lists_agents_and_a_click_opens_their_current_conversation() {
+    let fixture = Fixture::projects(&["p1"]).with_agents();
+    let els = run_in_fresh("empty-general-agents", r#"[{"t":1.4,"type":"tap","key":"general"}]"#, fixture.clone(), None, "2.6");
+    assert!(els.has_key("general-agents-list"), "an empty General lists the agents: {:?}", els.texts());
+    assert!(els.has_key("empty-agent:nex") && els.has_key("empty-agent:annie"));
+    assert!(!els.has_key("empty-agent:knuth") && !els.has_text("Knuth"), "Knuth is left out");
+    assert!(els.has_text("Everyday things: where you are, cabs, food, meetings"));
+    let opened = run_in_fresh("empty-general-open", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":2.0,"type":"tap","key":"empty-agent:annie"}]"#, fixture, None, "3.2");
+    assert!(opened.requests.iter().any(|r| r.starts_with("POST /api/general/agents/annie/session") && r.contains("\"new\":false")),
+        "opening from the empty list asks for the current conversation: {:?}", opened.requests);
+    assert_eq!(opened.text_at("session-heading-name"), "Annie");
+    assert!(opened.has_text("What's on today?"), "the current conversation opens in the centre");
+}
+
+#[test]
+fn annie_conversation_folds_context_and_labels_answers_and_asked_by_messages() {
+    let fixture = Fixture::projects(&["p1"]).with_agents();
+    let els = run("annie-conversation", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"m2"}]"#, fixture.clone());
+    assert_eq!(els.text_at("session-heading-name"), "Annie", "the header shows the agent name");
+    assert!(els.has_text("What's on today?"), "the user's words are the message: {:?}", els.texts());
+    assert!(!els.has_text(ANNIE_INPUT), "the stored input is not shown raw");
+    assert!(!els.has_text("You are Annie: warm, sassy and quick."), "the folded soul is not shown before opening Context");
+    assert!(els.has_key("user-context-toggle:u1") && els.has_text("Context"), "one quiet Context line folds the blocks");
+    assert!(!els.has_key("user-context:u1"), "Context starts folded");
+    assert_eq!(els.text_at("user-via:u2"), "via Knuth", "an asked_by message names the asking agent");
+    assert!(els.has_text("where are my keys?"));
+    assert_eq!(els.text_at("chat-answer:a1:name"), "Annie", "the agent name stands above its answer");
+    assert_eq!(els.text_at("chat-answer:a2:name"), "Annie");
+    assert!(els.has_text("Here is your day: tea and a walk."));
+    let open = run("annie-context-open", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"m2"},{"t":2.5,"type":"tap","key":"user-context-toggle:u1"}]"#, fixture);
+    let expected = "<soul>\nYou are Annie: warm, sassy and quick.\n</soul>\n<user_view>\nThe user is looking at General.\n</user_view>";
+    assert_eq!(open.text_at("user-context:u1"), expected, "Context opens complete and in order");
+    assert_eq!(open.keyed("user-context-toggle:u1").unwrap()["label"].as_str(), Some("Hide context"));
+    let asked_open = run("annie-asked-context", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"m2"},{"t":2.5,"type":"tap","key":"user-context-toggle:u2"}]"#, Fixture::projects(&["p1"]).with_agents());
+    let expected_asked = "<soul>\nYou are Annie: warm, sassy and quick.\n</soul>\n<asked_by agent=\"knuth\">\nKnuth wrote this for the user. Do what serves the user's words above.\nfind the keys\n</asked_by>";
+    assert_eq!(asked_open.text_at("user-context:u2"), expected_asked, "asked_by stays complete in the folded Context");
+}
+
+#[test]
+fn a_refused_choice_shows_the_reason_from_core() {
+    for (status, reason) in [(409, "a turn is running for this agent"), (404, "unknown general agent \"annie\"")] {
+        let fixture = Fixture::projects(&["p1"]).with_agents().refusing_choice(status);
+        let els = run(&format!("choice-{status}"), r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"new-conversation"},{"t":2.5,"type":"tap","key":"agent-choice:annie"}]"#, fixture);
+        assert!(els.has_text(reason), "{status}: the reason is shown: {:?}", els.texts());
+        assert!(!els.has_key("agent-choice:annie"), "{status}: the picker closes");
+        assert!(!els.has_key("session-heading"), "{status}: no conversation opens");
+    }
+}
+
+#[test]
+fn an_older_core_keeps_general_exactly_as_it_was() {
+    let fixture = Fixture::projects(&["p1"]).with_chats();
+    let els = run_in_fresh("old-core", r#"[{"t":1.4,"type":"tap","key":"general"}]"#, fixture.clone(), None, "2.6");
+    assert!(els.has_key("general-head"));
+    assert!(!els.has_key("new-conversation"), "no New conversation when the Core has no agents route");
+    assert!(!els.has_key("general-agents-list"), "the empty General stays the quiet diamond");
+    assert!(!els.has_key("general-agents-list"));
+    assert_eq!(els.text_at("row-agent-m1"), "Manager", "Manager sessions keep the Manager label");
+    assert_eq!(els.text_at("row-agent-c1"), "WhatsApp");
+    assert!(!els.has_text("Nex") && !els.has_text("Annie") && !els.has_text("Knuth"));
+    let shortcut = run_in_fresh("old-core-new", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"key","name":"n","cmd":true}]"#, fixture, None, "2.8");
+    assert!(!shortcut.has_key("agent-choice:nex"), "the shortcut takes the old new-session path");
+    assert!(shortcut.has_key("composer"), "the old new-session view opens");
+}
+
+#[test]
+fn live_general_events_reload_the_agents_list() {
+    let fixture = Fixture::projects(&["p1"]).with_agents().with_live_agents();
+    let els = run_in_fresh("live-agents", r#"[{"t":1.6,"type":"tap","key":"general"}]"#, fixture, None, "3.2");
+    let loads = els.requests.iter().filter(|r| r.as_str() == "GET /api/general/agents").count();
+    assert!(loads >= 2, "general.agents asks for the agent list again: {:?}", els.requests);
+    assert!(els.has_key("empty-agent:zed") || els.has_key("agent-choice:zed"), "the reloaded agent appears: {:?}", els.texts());
+    assert!(els.has_text("Zed"));
 }

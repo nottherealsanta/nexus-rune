@@ -102,6 +102,8 @@ pub struct Session {
     pub project_id: String,
     /// `manager` for a Manager episode (no project); empty for ordinary sessions.
     pub kind: String,
+    /// Core's owning General agent id (`nex`, `annie`, `knuth` for chats), when the Core has it.
+    pub general_agent: Option<String>,
     pub title: String,
     pub agent: String,
     pub model: String,
@@ -448,6 +450,7 @@ pub struct Model {
     pub generation: Option<String>,
     pub last_id: i64,
     pub projects: BTreeMap<String, Project>,
+    pub general: crate::general_agents::GeneralAgents,
     pub sessions: HashMap<String, Session>,
     pub running: HashSet<String>,
     pub approvals: BTreeMap<String, Approval>,
@@ -544,6 +547,7 @@ pub fn session_of(v: &Value) -> Session {
         id: s(v, "id"),
         project_id: s(v, "project_id"),
         kind: s(v, "kind"),
+        general_agent: opt(v, "general_agent"),
         worker: v.get("worker").is_some_and(Value::is_object),
         title: s(v, "title"),
         agent: s(v, "agent"),
@@ -602,6 +606,7 @@ fn merge_inventory(session: &mut Session, row: &Value, old: &Session) {
     if row.get("skills").is_none() { session.skills = old.skills.clone(); }
     if row.get("mcp").is_none() { session.mcp = old.mcp.clone(); }
     if row.get("attention").is_none() { session.need = old.need.clone(); }
+    if row.get("general_agent").and_then(Value::as_str).is_none() { session.general_agent = old.general_agent.clone(); }
     if row.get("disabled_tools").is_none() { session.disabled_tools = old.disabled_tools.clone(); }
 }
 
@@ -727,6 +732,7 @@ impl Model {
             if let Some(old) = old_sessions.get(&session.id) { merge_inventory(&mut session, row, old); }
             (session.id.clone(), session)
         }).collect()).unwrap_or_default();
+        self.link_general_sessions();
         self.failed = self.sessions.values().filter(|s| s.status == "failed").map(|s| s.id.clone()).collect();
         self.approvals = snap["approvals"].as_array().map(|a| a.iter().map(approval_of).map(|x| (x.id.clone(), x)).collect()).unwrap_or_default();
         self.questions = snap["questions"].as_array().map(|a| a.iter().map(question_of).map(|x| (x.id.clone(), x)).collect()).unwrap_or_default();
@@ -1228,12 +1234,13 @@ impl Model {
         self.sessions.get(id).is_some_and(|s| s.kind == "chat")
     }
 
-    /// The quiet second-line name of a General session row; real agent names come later.
-    pub fn general_agent_name(ses: &Session) -> &'static str {
+    /// The quiet second-line name of a General session row: the General agent's name from
+    /// `general_agent` and the agents list, else Manager as before; WhatsApp chats keep WhatsApp.
+    pub fn general_agent_name(&self, ses: &Session) -> String {
         match ses.kind.as_str() {
-            "manager" => "Manager",
-            "chat" => "WhatsApp",
-            _ => "Agent",
+            "manager" => self.general_agent_title(ses).unwrap_or_else(|| "Manager".to_owned()),
+            "chat" => "WhatsApp".to_owned(),
+            _ => "Agent".to_owned(),
         }
     }
 
@@ -1906,7 +1913,7 @@ mod tests {
             json!({"id":"c2","project_id":null,"kind":"chat","title":"Old chat","status":"idle","archived":true,"created":1.0,"updated":1.0}),
         ]);
         assert_eq!(m.general_counts(), [0, 0, 1, 1], "archived roots are left out; chat busy counts running");
-        assert_eq!(Model::general_agent_name(&m.sessions["m1"]), "Manager");
-        assert_eq!(Model::general_agent_name(&m.sessions["c1"]), "WhatsApp");
+        assert_eq!(m.general_agent_name(&m.sessions["m1"]), "Manager");
+        assert_eq!(m.general_agent_name(&m.sessions["c1"]), "WhatsApp");
     }
 }

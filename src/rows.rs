@@ -83,7 +83,7 @@ pub enum CompactionAction {
 pub enum Row {
     /// A user message. `turn` is its turn's fold key; `folded` carries the folded row's summary.
     /// `chat` holds a parsed WhatsApp channel message; `text` remains the raw stored text.
-    User { key: String, text: String, inline: Vec<InlineSegment>, images: Vec<ImagePart>, meta: String, turn: String, folded: Option<String>, chat: Option<crate::whatsapp::Chat> },
+    User { key: String, text: String, inline: Vec<InlineSegment>, images: Vec<ImagePart>, meta: String, turn: String, folded: Option<String>, chat: Option<crate::whatsapp::Chat>, input: Option<crate::general_input::Input> },
     /// A locally sent message Core has not confirmed yet: drawn like a user row, dimmed, with `note`.
     Pending { key: String, text: String, inline: Vec<InlineSegment>, images: Vec<ImagePart>, note: String },
     Notice { key: String, text: String, subagent: Option<SubagentNotice> },
@@ -514,6 +514,12 @@ fn build_inner(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded
     let sid = v.session_id.as_str();
     let busy = model.busy(sid);
     let chat_session = model.sessions.get(sid).is_some_and(|s| s.kind == "chat");
+    let manager_session = model.sessions.get(sid).is_some_and(|s| s.kind == "manager");
+    let answer_name: Option<String> = if chat_session {
+        Some(crate::whatsapp::answer_name().to_owned())
+    } else {
+        model.sessions.get(sid).and_then(|s| model.general_agent_title(s))
+    };
     let mut chat_day: Option<String> = None;
     let mut chat_answer = false;
     let msgs = &v.messages;
@@ -693,20 +699,32 @@ fn build_inner(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded
                     }).unwrap_or_default());
                     let images = msg.parts.iter().filter_map(|p| match p { Part::Image { name, data_url, artifact, mime } => Some(ImagePart { name: name.clone(), data_url: data_url.clone(), artifact: artifact.clone(), mime: mime.clone() }), _ => None }).collect();
                     let chat = chat_session.then(|| crate::whatsapp::Chat { parsed: crate::whatsapp::parse(&text) });
-                    if chat_session && !hide {
-                        let day = chat.as_ref().and_then(|c| c.parsed.as_ref()).and_then(|p| p.day()).map(str::to_owned)
-                            .unwrap_or_else(|| chat_day_of(msg.created));
-                        push_chat_day(&mut flat, &mut chat_day, day);
+                    if answer_name.is_some() && !hide {
+                        if chat_session {
+                            let day = chat.as_ref().and_then(|c| c.parsed.as_ref()).and_then(|p| p.day()).map(str::to_owned)
+                                .unwrap_or_else(|| chat_day_of(msg.created));
+                            push_chat_day(&mut flat, &mut chat_day, day);
+                        }
                         chat_answer = false;
                     }
-                    flat.push(Row::User { key: msg.id.clone(), text, inline, images, meta: meta.join(" · "), turn, folded: summary, chat });
+                    let mut text = text;
+                    let mut inline = inline;
+                    let mut input = None;
+                    if manager_session {
+                        if let Some(parsed) = crate::general_input::parse(&text) {
+                            text = parsed.text.clone();
+                            inline = vec![InlineSegment { text: text.clone(), label: None, paste: false }];
+                            input = Some(parsed);
+                        }
+                    }
+                    flat.push(Row::User { key: msg.id.clone(), text, inline, images, meta: meta.join(" · "), turn, folded: summary, chat, input });
                 }
             }
             "assistant" if !hide => {
-                if chat_session && msg.parts.iter().any(|p| !matches!(p, Part::Text { text, .. } if text.trim().is_empty())) {
-                    push_chat_day(&mut flat, &mut chat_day, chat_day_of(msg.created));
+                if answer_name.is_some() && msg.parts.iter().any(|p| !matches!(p, Part::Text { text, .. } if text.trim().is_empty())) {
+                    if chat_session { push_chat_day(&mut flat, &mut chat_day, chat_day_of(msg.created)); }
                     if !chat_answer {
-                        flat.push(Row::Divider { key: format!("chat-answer:{}", msg.id), text: crate::whatsapp::answer_name().to_owned() });
+                        flat.push(Row::Divider { key: format!("chat-answer:{}", msg.id), text: answer_name.clone().unwrap_or_default() });
                         chat_answer = true;
                     }
                 }
@@ -800,10 +818,10 @@ fn build_inner(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded
     while compact_at < compact_rows.len() {
         emit_compact(&mut flat, &mut compact_at);
     }
-    if live && chat_session && !chat_answer && model.streaming.get(sid).is_some_and(|st|
+    if live && !chat_answer && answer_name.is_some() && model.streaming.get(sid).is_some_and(|st|
         !st.reasoning.trim().is_empty() || !st.text.is_empty() || !st.tools.is_empty()) {
-        push_chat_day(&mut flat, &mut chat_day, chat_day_of(now));
-        flat.push(Row::Divider { key: format!("chat-answer-live:{sid}"), text: crate::whatsapp::answer_name().to_owned() });
+        if chat_session { push_chat_day(&mut flat, &mut chat_day, chat_day_of(now)); }
+        flat.push(Row::Divider { key: format!("chat-answer-live:{sid}"), text: answer_name.unwrap_or_default() });
     }
     if live { append_live(model, v, sid, &waiting_calls, &mut flat); }
     group(flat, busy)

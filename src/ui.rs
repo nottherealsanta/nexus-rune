@@ -362,6 +362,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::commands::palette(s, k, t, &mut layer);
     crate::quick_open::dialog(s, k, t, &mut layer);
     crate::commands::turn_picker_dialog(s, k, t, &mut layer);
+    crate::general_agents::picker_dialog(s, k, t, &mut layer);
     crate::projects_overview::dialog(s, k, t, &mut layer);
     crate::resources_ui::dialog(s, k, t, &mut layer);
     crate::context_detail::dialog(s, k, t, (w, h), &mut layer);
@@ -896,13 +897,21 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             .child(text("Search sessions").font(BASE).color(t.muted).grow(1.0).truncate())
             .child(text("⌘K").font(META).color(t.muted))
             .on_press(|s: &mut State, tx: &mut Tx| crate::panes::open_switcher(s, tx));
-        let head = col().key("head").w_full().px(m::SPACE_3).py(m::SPACE_2).gap(6.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-            .child(if general {
-                row().key("general-head").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y().label("General")
-                    .child(glyph(&ic::DIAMOND, 16.0, t.text))
-                    .child(text("General").font(BASE_MED).color(t.text))
-            } else { new_row })
-            .child(search);
+        let new_conversation = row().key("new-conversation").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL).hover_fill(t.hover)
+            .role("button").label("New conversation")
+            .child(glyph(&ic::PLUS, 16.0, t.muted))
+            .child(text("New conversation").font(BASE).color(t.muted))
+            .on_press(|s: &mut State, tx: &mut Tx| crate::general_agents::picker(s, tx));
+        let mut head = col().key("head").w_full().px(m::SPACE_3).py(m::SPACE_2).gap(6.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border);
+        if general {
+            head = head.child(row().key("general-head").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y().label("General")
+                .child(glyph(&ic::DIAMOND, 16.0, t.text))
+                .child(text("General").font(BASE_MED).color(t.text)));
+            if m.general.loaded { head = head.child(new_conversation); }
+        } else {
+            head = head.child(new_row);
+        }
+        let head = head.child(search);
 
         let mut list = col().w_full().pb(8.0);
         // The current project's pending scheduled sends sit at the top of the list; they are not
@@ -960,7 +969,8 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                     previous_date_group = Some(group);
                     date_group_index += 1;
                 }
-                list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), None, general.then(|| crate::model::Model::general_agent_name(ses)), k, t));
+                let agent_name = general.then(|| m.general_agent_name(ses));
+                list = list.child(session_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), None, agent_name.as_deref(), k, t));
             }
         }
         if !chats.is_empty() {
@@ -1223,7 +1233,7 @@ fn chat_row(s: &State, ses: &Session, selected: bool, t: &Tokens) -> El {
             .color(if focused { t.accent } else if selected { t.highlight } else { t.text })
             .truncate().grow(1.0).shrink().min_w(0.0));
     let detail_line = row().w_full().h(20.0).pl(24.0).gap(4.0).center_y()
-        .child(text(crate::model::Model::general_agent_name(ses)).font(META).color(detail_color)
+        .child(text(s.model.general_agent_name(ses)).font(META).color(detail_color)
             .truncate().shrink().min_w(0.0).key(format!("row-agent-{}", ses.id)))
         .child(el().grow(1.0))
         .child(text(time).font(META).color(detail_color));
@@ -1471,6 +1481,7 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
     let Some(g) = s.layout.group(gid) else { return col(); };
     let focused = s.layout.is_focused(gid);
     if s.general && g.active_tab().is_none() {
+        if let Some(list) = crate::general_agents::empty_view(s, t) { return list; }
         return col().key("general-empty").grow(1.0).w_full().min_h(0.0).items_center().justify_center().gap(6.0)
             .child(glyph(&ic::DIAMOND, 16.0, t.muted))
             .child(text("General").font(BASE).color(t.muted));
@@ -1486,7 +1497,11 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
     }
     let session_pane = |s: &State, id: &str, peer: Option<(u32, &crate::model::View)>, bottom: El| {
         let is_child = s.model.sessions.get(id).and_then(|x| x.parent_id.as_ref()).is_some();
-        let heading = is_child.then(|| subagent_heading(s, id, t, window_w)).unwrap_or_else(|| el().h(0.0));
+        let heading = if is_child {
+            subagent_heading(s, id, t, window_w)
+        } else {
+            crate::general_agents::conversation_heading(s, id, t).unwrap_or_else(|| el().h(0.0))
+        };
         let mut main = col().grow(1.0).min_w(0.0).min_h(0.0).w_full()
             .child(heading);
         if peer.is_none() {
@@ -1736,7 +1751,8 @@ fn tab_strip(s: &State, gid: u32, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> E
         let active = g.active == Some(ti);
         let (title, status) = match tab {
             Tab::Session(id) => {
-                let title = m.sessions.get(id).map(|x| if x.title.is_empty() { "Untitled".to_owned() } else { x.title.clone() }).unwrap_or_else(|| "Session".into());
+                let title = m.sessions.get(id).and_then(|x| m.general_agent_title(x))
+                    .unwrap_or_else(|| m.sessions.get(id).map(|x| if x.title.is_empty() { "Untitled".to_owned() } else { x.title.clone() }).unwrap_or_else(|| "Session".into()));
                 let st = if m.attention(id) { text("◆").font(BASE).color(t.accent) }
                     else if m.busy(id) { Spinner::new().size(11.0).color(t.text).build(k) }
                     else { text("·").font(BASE).color(t.muted) };
@@ -2317,7 +2333,7 @@ pub(crate) fn paste_text_colored(inline: &[crate::rows::InlineSegment], font: ru
 
 pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, t: &Tokens, dark: bool, window_w: f32, group: u32) -> El {
     match r {
-        Row::User { key, text: body, inline, images, meta, turn, folded, chat } => {
+        Row::User { key, text: body, inline, images, meta, turn, folded, chat, input } => {
             if let Some(chat) = chat {
                 let copy_text = (*body).to_owned();
                 let copied = copy_confirmed(s, &format!("user:{key}"));
@@ -2437,6 +2453,10 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
             let has_flow = has_labelled;
             const USER_TEXT_MIN_W: f32 = 180.0;
             let mut content = col().grow(1.0).shrink().flex_basis(USER_TEXT_MIN_W).min_w(0.0).gap(6.0);
+            if let Some(via) = input.as_ref().and_then(|i| i.via.as_deref()) {
+                content = content.child(text(format!("via {}", s.model.general_agent_display_name(via))).font(META).color(t.muted)
+                    .key(format!("user-via:{key}")));
+            }
             if !has_labelled && !images.is_empty() { content = content.child(crate::timeline_images::thumbnails(s, images, t)); }
             let big = body.len() > 4096 || body.split('\n').count() > 40;
             let full_key = format!("user:{key}");
@@ -2491,6 +2511,20 @@ pub(crate) fn row_view(s: &State, r: &Row, session: &str, first: bool, k: &Kit, 
                     .role("button").label(if full { "collapse message" } else { "show full message (sent whole)" })
                     .child(text(if full { "▾ collapse message" } else { "▸ show full message (sent whole)" }).font(META).color(t.muted))
                     .on_press(move |s: &mut State| s.toggle(&fk)));
+            }
+            if let Some(input) = input.as_ref().filter(|i| !i.context.is_empty()) {
+                let open_key = format!("context:{key}");
+                let open = s.toggled.contains(&open_key);
+                let toggle_key = open_key.clone();
+                content = content.child(row().key(format!("user-context-toggle:{key}")).gap(4.0).center_y().radius(3.0)
+                    .hover_fill(t.hover).py(1.0).role("button").label(if open { "Hide context" } else { "Show context" })
+                    .child(glyph(if open { &ic::CHEVRON_DOWN } else { &ic::CHEVRON_RIGHT }, 12.0, t.muted))
+                    .child(text("Context").font(META).color(t.muted))
+                    .on_press(move |s: &mut State| s.toggle(&toggle_key)));
+                if open {
+                    content = content.child(text(input.context_text()).key(format!("user-context:{key}"))
+                        .font(BASE).color(t.secondary).wrap_anywhere().selectable(true));
+                }
             }
             let row_key = (*key).to_owned();
             let focus_for_row = focus.clone();
@@ -3822,7 +3856,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     // first line, so showing the placeholder under the overlay would print two texts in one slot.
     let field = crate::compose::dictation_field(s, t);
     let status = crate::compose::dictation_status(s, t);
-    let hint = if empty && (crate::compose::dictation_listening(s) || field.is_some() || status.is_some()) { "" } else { hint };
+    let hint = if empty && (crate::compose::dictation_listening(s) || field.is_some() || status.is_some()) { "" } else { hint.as_str() };
     let display_draft = crate::compose::dictation_display(s);
     let area = TextArea::new(&display_draft).plain().placeholder(hint).auto_grow(1, 9).stick_bottom(true).label("Message")
         .on_edit(|s: &mut State| &mut s.draft)

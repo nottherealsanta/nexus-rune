@@ -1274,14 +1274,19 @@ pub fn can_send(s: &State) -> bool {
 }
 
 /// Composer placeholder text, reflecting Core connection status before session state.
-pub fn placeholder(s: &State, has_session: bool, busy: bool) -> &'static str {
+pub fn placeholder(s: &State, has_session: bool, busy: bool) -> String {
     if let Some((_, msg)) = s.connection_status() {
-        return msg;
+        return msg.to_owned();
     }
-    if commands::question_locked(s) { return "Add more details here"; }
-    if !has_session { "Message to start a new session" }
-    else if busy { "Type a message… Enter steer · Tab queue · Alt+Enter interrupt" }
-    else { "Type a message…" }
+    if commands::question_locked(s) { return "Add more details here".to_owned(); }
+    if !has_session { return "Message to start a new session".to_owned(); }
+    if let Some(name) = s.model.selected().and_then(|id| s.model.sessions.get(id))
+        .and_then(|ses| s.model.general_agent_title(ses))
+    {
+        return format!("Message {name}");
+    }
+    if busy { "Type a message… Enter steer · Tab queue · Alt+Enter interrupt".to_owned() }
+    else { "Type a message…".to_owned() }
 }
 
 /// A Manager session takes plain prompts only.
@@ -3085,6 +3090,24 @@ mod tests {
         assert!(can_send(&s));
         assert_eq!(s.connection_status(), None);
         assert_eq!(placeholder(&s, true, false), "Type a message…");
+    }
+
+    #[test]
+    fn placeholder_names_the_general_agent_of_the_selected_conversation() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        crate::app::on_sync(&mut s, net::SyncMsg::Live(Some("stream".into())), &mut rune::Tx::default());
+        s.model.apply_general_agents(&json!({
+            "agents": [{"id":"annie","name":"Annie","description":"Everyday things","toolboxes":["web"]}], "problems": []
+        }));
+        s.model.apply_snapshot(&json!({
+            "watermark": {"generation":"g","head":1}, "projects": [],
+            "sessions": [{"id":"m2","project_id":null,"kind":"manager","general_agent":"annie","title":"Annie","status":"idle","created":1.0,"updated":1.0}],
+            "running": [], "approvals": [], "questions": []
+        }));
+        s.model.select(Some("m2".into()));
+        assert_eq!(placeholder(&s, true, false), "Message Annie");
+        assert_eq!(placeholder(&s, true, true), "Message Annie");
     }
 
     #[test]
