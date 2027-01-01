@@ -385,6 +385,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::editor::tabs::menu_view(s, t, (w, h), &mut layer);
     crate::panes::file_menu_view(s, t, (w, h), &mut layer);
     crate::commands::dialogs(s, k, t, &mut layer);
+    crate::ticket_new::dialog(s, k, t, &mut layer);
     crate::panes::file_dialogs(s, k, t, &mut layer);
     crate::compare::dialog(s, k, t, &mut layer);
     crate::git_actions::dialogs(s, k, t, &mut layer);
