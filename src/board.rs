@@ -347,7 +347,7 @@ fn day_label(secs: f64) -> String {
     let now = crate::fmt::now();
     let same_year = crate::fmt::local_ymd(now).map(|(ny, ..)| ny) == Some(y);
     if same_year {
-        format!("{d} {month} {}", crate::fmt::clock(secs))
+        format!("{d} {month}")
     } else {
         format!("{d} {month} {y}")
     }
@@ -651,6 +651,11 @@ fn column(key: &'static str, label: &str, cards: &[&Value], s: &State, t: &Token
         }
         return column_shell(key, label, cards.len(), 1.3, content, t);
     }
+    let visible: Vec<&Value> = if key == "done" {
+        done_slice(cards, s.board.show_all_done)
+    } else {
+        cards.to_vec()
+    };
     let mut content = col()
         .key(format!("board-content-{key}"))
         .w_full()
@@ -659,9 +664,26 @@ fn column(key: &'static str, label: &str, cards: &[&Value], s: &State, t: &Token
     if cards.is_empty() {
         content = content.child(empty_line(key, label, t));
     } else {
-        for v in cards {
+        for v in &visible {
             content = content.child(if key == "done" { done_row(s, t, v) } else { card(s, t, v) });
         }
+    }
+    if key == "done" && !s.board.show_all_done && cards.len() > DONE_PAGE {
+        let show = el()
+            .key("board-show-all")
+            .w_full()
+            .h(28.0)
+            .px(10.0)
+            .radius(6.0)
+            .role("button")
+            .label("Show all tickets")
+            .hover_fill(t.hover)
+            .child(text("Show all").font(BASE_MED).color(t.secondary))
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                toggle_show_all(s);
+                tx.focus("board-list", tx.by_keys());
+            });
+        content = content.child(show);
     }
     column_shell(key, label, cards.len(), 1.0, content, t)
 }
@@ -772,7 +794,7 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
                     .gap(14.0)
                     .items_center()
                     .child(
-                        text("Tickets are work for an agent to start, continue and finish.")
+                        text("A ticket is work you hand to an agent. It keeps the goal, the progress and any question for you.")
                             .font(BASE)
                             .color(t.secondary)
                             .wrap()
@@ -782,8 +804,6 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
                     .child(new_ticket_button("board-new-ticket", t)),
             );
         } else {
-            let done = done_slice(&cols.done, s.board.show_all_done);
-            let done_refs: Vec<&Value> = done;
             let mut cols_row = row()
                 .key("board-columns")
                 .w_full()
@@ -795,26 +815,8 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
                 .pb(16.0)
                 .items_stretch()
                 .child(column("todo", "To do", &cols.todo, s, t))
-                .child(column("progress", "In progress", &cols.progress, s, t));
-            let mut done_col = column("done", "Done", &done_refs, s, t);
-            if !s.board.show_all_done && cols.done.len() > DONE_PAGE {
-                let show = el()
-                    .key("board-show-all")
-                    .w_full()
-                    .h(28.0)
-                    .px(10.0)
-                    .radius(6.0)
-                    .role("button")
-                    .label("Show all tickets")
-                    .hover_fill(t.hover)
-                    .child(text("Show all").font(BASE_MED).color(t.secondary))
-                    .on_press(|s: &mut State, tx: &mut Tx| {
-                        toggle_show_all(s);
-                        tx.focus("board-list", true);
-                    });
-                done_col = done_col.child(show);
-            }
-            cols_row = cols_row.child(done_col);
+                .child(column("progress", "In progress", &cols.progress, s, t))
+                .child(column("done", "Done", &cols.done, s, t));
             if s.board.panel.open {
                 let side_by_side = w - crate::board_panel::PANEL_W >= 720.0;
                 let panel = crate::board_panel::view(s, k, t, h, layer);
@@ -1047,5 +1049,47 @@ mod tests {
         assert_eq!(limited[0]["id"], "GEN-124");
         assert_eq!(limited[19]["id"], "GEN-105");
         assert_eq!(done_slice(&c.done, true).len(), c.done.len());
+    }
+
+    #[test]
+    fn done_column_counts_all_tickets_and_puts_show_all_after_the_last_row() {
+        let list: Vec<Value> = (0..24)
+            .map(|i| {
+                json!({
+                    "id": format!("DONE-{i}"), "title": format!("Done item {i}"), "project_id": null, "project_name": null,
+                    "status": "done", "needs_you": null, "now": "", "checks": {"done": 1, "total": 1},
+                    "session": null, "worktree": null, "branch": null, "plan": null, "agent": null, "model": null,
+                    "effort": null, "run_in": "checkout", "created": 1798000000.0 + i as f64,
+                    "updated": 1798900000.0 + i as f64, "done_at": 1798900000.0 + i as f64, "revision": "r", "error": null
+                })
+            })
+            .collect();
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.board.all = true;
+        s.board.list = Some(list);
+        let mut rt = rune::Runtime::new(s, |s, _: &mut rune::Cx<State>| {
+            let t = crate::theme::tokens(true);
+            let k = crate::theme::kit(true);
+            let mut layer = Vec::new();
+            page(s, k, t, 900.0, 700.0, &mut layer)
+        }, (900.0, 700.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let elements = rt.elements();
+        assert!(
+            elements.iter().any(|e| e.text.as_deref() == Some("24")),
+            "Done's count is all 24 tickets, not the visible 20"
+        );
+        let cards: Vec<_> = elements
+            .iter()
+            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("board-card-")))
+            .collect();
+        assert_eq!(cards.len(), 20, "Done shows the latest 20 rows");
+        let show = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("board-show-all"))
+            .expect("Show all is drawn");
+        let last_y = cards.iter().map(|e| e.rect[1]).fold(f32::NEG_INFINITY, f32::max);
+        assert!(show.rect[1] > last_y, "Show all sits after the last Done row: show={:?} last_y={last_y}", show.rect);
     }
 }
