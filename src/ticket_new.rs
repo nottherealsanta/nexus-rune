@@ -91,7 +91,7 @@ pub(crate) fn can_create(s: &State) -> bool {
 /// desktop dialog, so a phone sheet can drive the same functions.
 pub fn open(s: &mut State, tx: &mut Tx) {
     if !s.ticket_new.busy && !has_draft(s) {
-        s.ticket_new.project = s.project.clone();
+        s.ticket_new.project = if s.general { None } else { s.project.clone() };
         s.ticket_new.worktree = false;
     }
     s.ticket_new.open = true;

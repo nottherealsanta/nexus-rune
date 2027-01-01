@@ -1745,6 +1745,7 @@ pub fn show_general(s: &mut State) {
     if crate::layout_store::switch_general(s) && s.layout.groups.iter().any(|g| !g.tabs.is_empty()) {
         crate::layout::follow(s);
     }
+    if s.centre == Centre::Board { crate::board::load(s); }
 }
 
 pub fn press_project(s: &mut State, id: String) {
@@ -1759,6 +1760,7 @@ pub fn press_project(s: &mut State, id: String) {
     s.project = Some(id.clone());
     s.left_open = true;
     s.left_tab = LeftTab::Sessions;
+    if s.centre == Centre::Board { crate::board::load(s); }
     load_worktrees(s, &id);
     crate::scheduled::load_sidebar(s);
     let first = s.model.roots_of(&id, false).first().map(|x| x.id.clone());

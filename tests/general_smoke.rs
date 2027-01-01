@@ -41,12 +41,13 @@ struct Fixture {
     choice_status: u16,
     live_agents: bool,
     agent_loads: Arc<AtomicUsize>,
+    last_message: bool,
 }
 
 impl Fixture {
     fn projects(names: &[&'static str]) -> Self {
         Fixture { projects: names.to_vec(), sessions: true, chats: false, refuse_chats: false, running_chat: false, manager_busy: false,
-            agents: false, broken_agent: false, choice_status: 0, live_agents: false, agent_loads: Arc::new(AtomicUsize::new(0)) }
+            agents: false, broken_agent: false, choice_status: 0, live_agents: false, agent_loads: Arc::new(AtomicUsize::new(0)), last_message: false }
     }
     fn with_chats(mut self) -> Self { self.chats = true; self }
     fn refusing_chats(mut self) -> Self { self.chats = false; self.refuse_chats = true; self }
@@ -57,6 +58,7 @@ impl Fixture {
     fn with_broken_agent(mut self) -> Self { self.agents = true; self.broken_agent = true; self }
     fn refusing_choice(mut self, status: u16) -> Self { self.choice_status = status; self }
     fn with_live_agents(mut self) -> Self { self.agents = true; self.live_agents = true; self }
+    fn with_last_message(mut self) -> Self { self.agents = true; self.last_message = true; self }
 }
 
 fn annie_session(id: &str, busy: bool) -> Value {
@@ -67,6 +69,9 @@ fn annie_session(id: &str, busy: bool) -> Value {
 fn manager_session_for(id: &str, fixture: &Fixture) -> Value {
     let mut session = if id == "m1" { manager_session(fixture.manager_busy) } else { annie_session(id, false) };
     if fixture.agents { session["general_agent"] = json!(if id == "m1" { "nex" } else { "annie" }); }
+    if fixture.last_message && id == "m2" {
+        session["last_user_message"] = json!(ANNIE_INPUT);
+    }
     session
 }
 
@@ -205,6 +210,16 @@ fn answer(mut stream: TcpStream, fixture: Fixture, log: Arc<Mutex<Vec<String>>>)
         r#"{"values":{},"revision":"rev1"}"#.into()
     } else if path_only == "/api/manager" {
         r#"{"enabled":true,"call":null}"#.into()
+    } else if path_only == "/api/ticket" {
+        let only = path.split("project=").nth(1).map(|p| p.split('&').next().unwrap_or(p));
+        let tickets: Vec<Value> = fixture.projects.iter().enumerate().filter(|(_, p)| only.map_or(true, |want| want == **p)).map(|(i, p)| json!({
+            "id": format!("{}-1", p.to_uppercase()), "title": format!("Ticket for {p}"), "project_id": p, "project_name": p,
+            "status": "todo", "needs_you": null, "now": null, "checks": {"done": 0, "total": 0},
+            "session": null, "sessions": [], "worktree": null, "branch": null, "plan": null,
+            "agent": null, "model": null, "effort": null, "run_in": null, "error": null,
+            "created": 10.0 - i as f64, "updated": 10.0, "revision": 1
+        })).collect();
+        serde_json::to_string(&json!({"tickets": tickets})).unwrap()
     } else if path_only == "/api/general/agents" {
         if fixture.agents {
             let loads = fixture.agent_loads.fetch_add(1, Ordering::SeqCst);
@@ -280,6 +295,7 @@ impl Run {
         (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
     }
     fn moved(&self) -> bool { self.requests.iter().any(|r| r.starts_with("POST ") && r.contains("/move")) }
+    fn help_at(&self, key: &str) -> Option<&str> { self.keyed(key).and_then(|e| e["help"].as_str()) }
     fn composer_focused(&self) -> bool {
         self.elements.iter().any(|e| e["focused"] == true
             && e["path"].as_str().is_some_and(|p| p.ends_with("/composer/scroll/input") || p == "composer/input"))
@@ -345,7 +361,7 @@ fn view_all_sessions_in_the_manager_dropdown_list_general_and_the_rail_puts_gene
 #[test]
 fn general_is_the_diamond_first_tile_even_with_no_projects() {
     let fixture = Fixture { projects: vec![], sessions: true, chats: true, refuse_chats: false, running_chat: false, manager_busy: false,
-        agents: false, broken_agent: false, choice_status: 0, live_agents: false, agent_loads: Arc::new(AtomicUsize::new(0)) };
+        agents: false, broken_agent: false, choice_status: 0, live_agents: false, agent_loads: Arc::new(AtomicUsize::new(0)), last_message: false };
     let run = run_in_fresh("no-projects", "[]", fixture.clone(), None, "3.0");
     assert!(run.has_key(GENERAL) && !run.has_key("p1"), "General stays when there are no projects");
     let selected = run_in_fresh("no-projects-general", r#"[{"t":1.4,"type":"tap","key":"general"}]"#, fixture, None, "3.0");
@@ -599,4 +615,58 @@ fn live_general_events_reload_the_agents_list() {
     assert!(loads >= 2, "general.agents asks for the agent list again: {:?}", els.requests);
     assert!(els.has_key("empty-agent:zed") || els.has_key("agent-choice:zed"), "the reloaded agent appears: {:?}", els.texts());
     assert!(els.has_text("Zed"));
+}
+
+#[test]
+fn the_board_in_general_shows_all_projects_and_leaving_returns_to_the_project_board() {
+    let fixture = Fixture::projects(&["p1", "p2"]);
+    let project = run("board-project", r#"[{"t":1.5,"type":"tap","key":"Board"}]"#, fixture.clone());
+    assert!(project.has_key("board-card-P1-1"), "the project board lists its ticket: {:?}", project.texts());
+    assert!(!project.has_key("board-card-P2-1"), "the project board hides another project's ticket");
+    let general = run("board-general", r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.9,"type":"tap","key":"general"}]"#, fixture.clone());
+    assert!(general.has_key("board-card-P1-1") && general.has_key("board-card-P2-1"),
+        "General's board shows every project's tickets: {:?}", general.texts());
+    assert!(general.requests.iter().any(|r| r.as_str() == "GET /api/ticket"), "General loads the all-projects list: {:?}", general.requests);
+    let back = run("board-leave-general", r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.9,"type":"tap","key":"general"},{"t":2.4,"type":"tap","key":"p1"}]"#, fixture);
+    assert!(back.has_key("board-card-P1-1") && !back.has_key("board-card-P2-1"),
+        "leaving General returns to the project's board: {:?}", back.texts());
+    assert!(back.requests.iter().any(|r| r.as_str() == "GET /api/ticket?project=p1"), "the project board loads again: {:?}", back.requests);
+}
+
+#[test]
+fn composer_chips_name_general_agents_and_only_nex_keeps_setting_menus() {
+    let fixture = Fixture::projects(&["p1"]).with_agents();
+    let nex = run("chip-nex", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"m1"}]"#, fixture.clone());
+    assert!(nex.has_text("Nex"), "Nex's conversation names Nex: {:?}", nex.texts());
+    let nex_agent = run("chip-nex-agent", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"m1"},{"t":2.4,"type":"tap","key":"agent"}]"#, fixture.clone());
+    assert!(!nex_agent.has_key("picker"), "the agent chip has no menu");
+    let nex_model = run("chip-nex-model", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"m1"},{"t":2.4,"type":"tap","key":"model"}]"#, fixture.clone());
+    assert!(nex_model.has_key("picker"), "Nex's model chip still opens the Manager model picker");
+    let nex_set = run("chip-nex-set", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"m1"},{"t":2.4,"type":"tap","key":"model"},{"t":2.9,"type":"tap","key":"item-m/one"}]"#, fixture.clone());
+    assert!(nex_set.requests.iter().any(|r| r.starts_with("PATCH /api/config") && r.contains("manager.model") && r.contains("m/one")),
+        "choosing a model changes the Manager's setting: {:?}", nex_set.requests);
+    let annie = run("chip-annie", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"m2"}]"#, fixture.clone());
+    assert!(annie.has_text("Annie"), "Annie's conversation names Annie: {:?}", annie.texts());
+    assert_eq!(annie.help_at("model"), Some("Set in Annie's agent.md"));
+    assert_eq!(annie.help_at("effort"), Some("Set in Annie's agent.md"));
+    assert!(!annie.has_text("⌄"), "no chip in Annie's conversation has an arrow");
+    for key in ["agent", "model", "effort"] {
+        let script = format!(r#"[{{"t":1.4,"type":"tap","key":"general"}},{{"t":1.9,"type":"tap","key":"m2"}},{{"t":2.4,"type":"tap","key":"{key}"}}]"#);
+        let tapped = run(&format!("chip-annie-{key}"), &script, fixture.clone());
+        assert!(!tapped.has_key("picker"), "Annie's {key} chip opens no menu");
+    }
+    let ordinary = run("chip-ordinary", r#"[{"t":1.6,"type":"tap","key":"agent"}]"#, fixture);
+    assert!(ordinary.has_text("Build"), "an ordinary session keeps its agent name: {:?}", ordinary.texts());
+    assert!(ordinary.has_key("picker"), "an ordinary session's agent chip keeps its menu");
+    assert!(ordinary.has_text("⌄"), "an ordinary session keeps its arrows");
+}
+
+#[test]
+fn row_titles_use_the_last_user_message_only_when_the_row_carries_it() {
+    let without = run("title-without", r#"[{"t":1.4,"type":"tap","key":"general"}]"#, Fixture::projects(&["p1"]).with_agents());
+    assert!(without.has_text("Annie"), "without the field the row stays titled Annie");
+    assert!(!without.has_text("What's on today?"), "nothing is loaded per row");
+    let with = run("title-with", r#"[{"t":1.4,"type":"tap","key":"general"}]"#, Fixture::projects(&["p1"]).with_agents().with_last_message());
+    assert!(with.has_text("What's on today?"), "the raw user_said block supplies the title: {:?}", with.texts());
+    assert_eq!(with.text_at("row-agent-m2"), "Annie", "the agent line stays Annie");
 }

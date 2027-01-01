@@ -1252,7 +1252,7 @@ pub(crate) fn subagent_count(m: &crate::model::Model, id: &str, offline: bool) -
 
 fn chat_row(s: &State, ses: &Session, selected: bool, t: &Tokens) -> El {
     let focused = s.session_list_focused && s.focused_session_row.as_deref().map_or(selected, |id| id == ses.id);
-    let title = if ses.title.trim().is_empty() { "WhatsApp chat".to_owned() } else { ses.title.clone() };
+    let title = s.model.row_title(ses, "WhatsApp chat");
     let at = ses.last_user.max(ses.updated).max(ses.created);
     let time = fmt::rel_time(at, s.now);
     let detail_color = if focused { t.accent } else { t.muted };
@@ -1292,7 +1292,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
     let m = &s.model;
     let focused = s.session_list_focused && s.focused_session_row.as_deref().map_or(selected, |id| id == ses.id);
     let detail_color = if focused { t.accent } else { t.muted };
-    let title = if ses.title.is_empty() { "Untitled".to_owned() } else { ses.title.clone() };
+    let title = s.model.row_title(ses, "Untitled");
     let show_shells = show_running_shells(ses.running_shells, m.busy(&ses.id));
     let mark = status_slot(s, ses, k, t);
     // The second line says where the work is, when that is not the main checkout, and how many subagents it
@@ -3971,11 +3971,23 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
     let tight = width < 300.0;
     let caret_w = if tight { 0.0 } else { crate::metrics::SPACE_1 + 9.0 };
     let pick = |kind: pickers::Kind, label: &str, body: El| {
-        let mut control = row().h(crate::metrics::HEIGHT_COMPACT).px(picker_pad).gap(crate::metrics::SPACE_1).center_y().radius(crate::metrics::RADIUS_CONTROL).role("button").label(label.to_owned())
-            .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { rune::Color::TRANSPARENT })
-            .hover_fill(t.hover).child(body)
-            .on_press(move |s: &mut State, tx: &mut Tx| pickers::open(s, kind, tx));
-        if !tight { control = control.child(text("⌄").font(META).color(t.muted)); }
+        let opens = pickers::opens_menu(s, kind);
+        let tip = match kind {
+            pickers::Kind::Model | pickers::Kind::Effort => pickers::agent_file_name(s)
+                .map(|name| format!("Set in {name}'s agent.md")),
+            pickers::Kind::Agent => None,
+        };
+        let mut control = row().h(crate::metrics::HEIGHT_COMPACT).px(picker_pad).gap(crate::metrics::SPACE_1).center_y();
+        if opens {
+            control = control.radius(crate::metrics::RADIUS_CONTROL).role("button").label(label.to_owned())
+                .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { rune::Color::TRANSPARENT })
+                .hover_fill(t.hover).child(body)
+                .on_press(move |s: &mut State, tx: &mut Tx| pickers::open(s, kind, tx));
+            if !tight { control = control.child(text("⌄").font(META).color(t.muted)); }
+        } else {
+            control = control.label(tip.clone().unwrap_or_else(|| label.to_owned())).child(body);
+        }
+        if let Some(tip) = tip { control = control.help(tip); }
         // Only the model name gives way; the agent and effort are short words that stay whole.
         keyed(if kind == pickers::Kind::Model { control.shrink().min_w(0.0) } else { control }, s.is_phone())
     };
@@ -4031,7 +4043,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         body
     };
     let mut model_control = pick(pickers::Kind::Model, &model_label, model_body.key("model-body")).key("model");
-    if let Some(help) = model_help { model_control = model_control.help(help); }
+    if let Some(help) = model_help.filter(|_| pickers::opens_menu(s, pickers::Kind::Model)) { model_control = model_control.help(help); }
     selectors = selectors
         .child(model_control)
         .child(pick(pickers::Kind::Effort, "Reasoning effort",

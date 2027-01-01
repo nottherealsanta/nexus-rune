@@ -48,11 +48,19 @@ pub struct Picker {
 /// The composer's agent, model and effort: the open session's, else the draft's.
 pub fn current(s: &State) -> (String, String, String) {
     match s.model.selected().and_then(|id| s.model.sessions.get(id)) {
-        Some(x) if x.kind == "manager" => (
-            "manager".to_owned(),
-            if x.model.is_empty() { crate::model::MANAGER_DEFAULT_MODEL.to_owned() } else { x.model.clone() },
-            if x.effort.is_empty() { crate::model::MANAGER_DEFAULT_EFFORT.to_owned() } else { x.effort.clone() },
-        ),
+        Some(x) if x.kind == "manager" => {
+            let agent = x.general_agent.clone().unwrap_or_else(|| "manager".to_owned());
+            let from_agent = |f: fn(&crate::general_agents::Agent) -> Option<String>| {
+                x.general_agent.as_deref().and_then(|id| s.model.general.agent(id)).and_then(f)
+            };
+            let model = if x.model.is_empty() {
+                from_agent(|a| a.model.clone()).unwrap_or_else(|| crate::model::MANAGER_DEFAULT_MODEL.to_owned())
+            } else { x.model.clone() };
+            let effort = if x.effort.is_empty() {
+                from_agent(|a| a.effort.clone()).unwrap_or_else(|| crate::model::MANAGER_DEFAULT_EFFORT.to_owned())
+            } else { x.effort.clone() };
+            (agent, model, effort)
+        }
         Some(x) => (x.agent.clone(), x.model.clone(), x.effort.clone()),
         None => {
             let d = &s.draft_choice;
@@ -90,11 +98,35 @@ fn remember_model(s: &mut State) {
     });
 }
 
-/// A Manager session's agent, model and effort are Core's: the pickers and their keys do nothing.
-fn manager_locked(s: &State) -> bool { s.model.selected().is_some_and(|id| s.model.is_manager(id)) }
+fn selected_manager(s: &State) -> Option<&crate::model::Session> {
+    s.model.selected().and_then(|id| s.model.sessions.get(id)).filter(|x| x.kind == "manager")
+}
+
+fn nex_manager(s: &State) -> bool {
+    selected_manager(s).is_some_and(|x| x.general_agent.as_deref() == Some("nex"))
+}
+
+/// Whether the composer chip has a menu. A General conversation keeps its agent, and an agent other
+/// than Nex takes its model and effort from its agent.md.
+pub fn opens_menu(s: &State, kind: Kind) -> bool {
+    if selected_manager(s).is_none() { return true; }
+    match kind {
+        Kind::Agent => false,
+        Kind::Model | Kind::Effort => nex_manager(s),
+    }
+}
+
+/// A General agent other than Nex: its model and effort are set in its agent.md (the display name).
+pub fn agent_file_name(s: &State) -> Option<String> {
+    let id = selected_manager(s)?.general_agent.as_deref()?;
+    (id != "nex").then(|| s.model.general_agent_display_name(id))
+}
+
+/// An older Manager session keeps its locked chips, as before General agents existed.
+fn manager_locked(s: &State) -> bool { selected_manager(s).is_some_and(|_| !nex_manager(s)) }
 
 pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
-    if matches!(kind, Kind::Agent | Kind::Model | Kind::Effort) && manager_locked(s) { return; }
+    if matches!(kind, Kind::Agent | Kind::Model | Kind::Effort) && !opens_menu(s, kind) { return; }
     if let Some((k, at)) = s.picker_dismissed.take() {
         if k == kind && s.picker.is_none() && crate::fmt::now() - at < 0.6 { return; }
     }
@@ -163,7 +195,7 @@ pub(crate) fn eligible(v: &Value, sub: bool) -> Vec<Value> {
 
 /// Shift+Tab: the next eligible agent, wrapping.
 pub fn cycle_agent(s: &mut State) {
-    if manager_locked(s) { return; }
+    if selected_manager(s).is_some() || manager_locked(s) { return; }
     let (agent, _, _) = current(s);
     let project = s.model.selected().and_then(|id| s.model.sessions.get(id)).map(|x| x.project_id.clone()).or_else(|| s.project.clone()).unwrap_or_default();
     let sub = s.model.selected().and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.parent_id.is_some());
@@ -236,6 +268,10 @@ pub fn switch_warning(cost: &Value) -> Option<String> {
 /// what it would cost (`switch-cost`, K9) and confirms with the user only when something cached would be lost; a
 /// failed check does not block.
 pub fn apply(s: &mut State, kind: Kind, value: String) {
+    if nex_manager(s) && matches!(kind, Kind::Model | Kind::Effort) {
+        apply_manager_setting(s, kind, value);
+        return;
+    }
     let Some(ses) = s.model.selected().and_then(|id| s.model.sessions.get(id)).cloned() else { return apply_now(s, kind, value) };
     let what = match kind { Kind::Model => "model", Kind::Agent => "agent", Kind::Effort => return apply_now(s, kind, value) };
     if kind == Kind::Agent && ses.agent == value { return; }
@@ -251,6 +287,22 @@ pub fn apply(s: &mut State, kind: Kind, value: String) {
             None => apply_now(s, kind, value),
         }
     });
+}
+
+/// Nex's model and effort are the Manager's settings (`[manager] model` / `[manager] effort`).
+fn apply_manager_setting(s: &mut State, kind: Kind, value: String) {
+    let path = match kind { Kind::Model => "manager.model", Kind::Effort => "manager.effort", Kind::Agent => return };
+    if let Some(id) = s.model.selected().map(str::to_owned) {
+        if let Some(ses) = s.model.sessions.get_mut(&id) {
+            match kind {
+                Kind::Model => ses.model = value.clone(),
+                Kind::Effort => ses.effort = value.clone(),
+                Kind::Agent => {}
+            }
+        }
+    }
+    crate::app::set_config(s, path, json!(value));
+    s.model.bump();
 }
 
 /// Apply a choice to the open session (Core changes it from the next call), or to the draft.

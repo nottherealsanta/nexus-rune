@@ -122,6 +122,8 @@ pub struct Session {
     pub revision: i64,
     pub updated: f64,
     pub last_user: f64,
+    /// The beginning of the latest user message, when Core's session row carries it.
+    pub last_user_message: Option<String>,
     /// Start of the latest prompt-started turn (Core's `run_started_at`); absent on older Core.
     pub run_started: Option<f64>,
     /// Jobs still running in the session and its descendants (Core's `running_shells`).
@@ -518,6 +520,28 @@ pub fn project_of(v: &Value) -> Project {
     }
 }
 
+/// The first words of a last user message: the `<user_said>` body of a raw General prompt, else
+/// the plain text, on one line and shortened.
+fn last_user_preview(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() { return None; }
+    let words = crate::general_input::parse(trimmed).map(|input| input.text)
+        .or_else(|| user_said_body(trimmed))
+        .unwrap_or_else(|| trimmed.to_owned());
+    let flat = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short = crate::fmt::preview(&flat, 80);
+    (!short.is_empty()).then_some(short)
+}
+
+fn user_said_body(raw: &str) -> Option<String> {
+    let start = raw.find("<user_said")?;
+    let open_end = raw[start..].find('>')? + start;
+    let after = &raw[open_end + 1..];
+    let after = after.strip_prefix('\n').unwrap_or(after);
+    let end = after.find("</user_said>")?;
+    Some(after[..end].strip_suffix('\n').unwrap_or(&after[..end]).to_owned())
+}
+
 pub fn session_of(v: &Value) -> Session {
     let legacy_handoff = v.get("handing_off").and_then(Value::as_bool).unwrap_or(false);
     let handoff = match v.get("handoff") {
@@ -579,6 +603,7 @@ pub fn session_of(v: &Value) -> Session {
         revision: v.get("revision").and_then(Value::as_i64).unwrap_or(0),
         updated: f(v, "updated"),
         last_user: f(v, "last_user_message_at"),
+        last_user_message: opt(v, "last_user_message"),
         run_started: v.get("run_started_at").and_then(Value::as_f64),
         running_shells: v.get("running_shells").and_then(Value::as_u64).unwrap_or(0),
         directory: s(v, "directory"),
@@ -608,6 +633,7 @@ fn merge_inventory(session: &mut Session, row: &Value, old: &Session) {
     if row.get("attention").is_none() { session.need = old.need.clone(); }
     if row.get("general_agent").and_then(Value::as_str).is_none() { session.general_agent = old.general_agent.clone(); }
     if row.get("disabled_tools").is_none() { session.disabled_tools = old.disabled_tools.clone(); }
+    if row.get("last_user_message").is_none() { session.last_user_message = old.last_user_message.clone(); }
 }
 
 pub fn part_of(v: &Value) -> Part {
@@ -1242,6 +1268,18 @@ impl Model {
             "chat" => "WhatsApp".to_owned(),
             _ => "Agent".to_owned(),
         }
+    }
+
+    /// A row's title: Core's title, or the beginning of the last user message when Core titled the
+    /// conversation with its agent's name and the row carries `last_user_message`.
+    pub fn row_title(&self, ses: &Session, empty: &str) -> String {
+        let title = if ses.title.trim().is_empty() { empty.to_owned() } else { ses.title.clone() };
+        if title.trim() == self.general_agent_name(ses) {
+            if let Some(words) = ses.last_user_message.as_deref().and_then(last_user_preview) {
+                return words;
+            }
+        }
+        title
     }
 
     pub fn children_of(&self, id: &str) -> Vec<&Session> {

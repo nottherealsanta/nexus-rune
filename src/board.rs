@@ -175,6 +175,8 @@ pub(crate) fn scope(s: &State) -> (bool, Option<&str>) {
     if s.is_phone() {
         (s.phone.page == crate::phone::Page::Board && !s.general && s.phone.all_projects,
          if s.general { None } else { s.project.as_deref() })
+    } else if s.general {
+        (true, None)
     } else {
         (s.board.all, s.project.as_deref())
     }
@@ -296,7 +298,8 @@ fn ordered_ids(s: &State) -> Vec<String> {
     let Some(list) = s.board.list.as_deref() else {
         return Vec::new();
     };
-    let c = columns(list, s.board.all, s.project.as_deref());
+    let (all, project) = scope(s);
+    let c = columns(list, all, project);
     let mut ids: Vec<String> = Vec::new();
     for group in [
         c.todo.clone(),
@@ -596,7 +599,8 @@ fn new_ticket_button(key: &str, t: &Tokens) -> El {
 fn scope_switch(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     let project = s.project.as_ref().and_then(|p| s.model.projects.get(p)).map(|p| p.name.clone());
     let here = project.unwrap_or_else(|| "No project".to_owned());
-    let name = if s.board.all { "All projects".to_owned() } else { here.clone() };
+    let (all_now, _) = scope(s);
+    let name = if all_now { "All projects".to_owned() } else { here.clone() };
     let trigger = row().key("board-scope").h(32.0).px(8.0).gap(5.0).center_y().radius(m::RADIUS_CONTROL).hover_fill(t.hover)
         .role("button").label(format!("Tickets of {name}. Choose which tickets to show"))
         .child(text(name).font(BASE).color(t.secondary).truncate().max_w(280.0))
@@ -604,7 +608,7 @@ fn scope_switch(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
         .on_press(|s: &mut State, tx: &mut Tx| { s.board.scope_open = !s.board.scope_open; s.model.bump(); tx.instant(); });
     let mut list = col().w_full().gap(1.0).padding(4.0);
     for (all, label, key) in [(false, here, "board-scope-project"), (true, "All projects".to_owned(), "board-scope-all")] {
-        let on = s.board.all == all;
+        let on = all_now == all;
         list = list.child(row().key(key).w_full().h(30.0).px(10.0).gap(8.0).center_y().radius(m::RADIUS_SMALL).hover_fill(t.hover)
             .role("button").label(label.clone())
             .child(text(label).font(if on { BASE_MED } else { BASE }).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
@@ -636,7 +640,8 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
     } else if let Some(e) = &s.board.error {
         body = body.child(note("board-error", format!("Couldn't load tickets: {e}")));
     } else if let Some(list) = s.board.list.as_deref() {
-        let c = columns(list, s.board.all, s.project.as_deref());
+        let (all, project) = scope(s);
+        let c = columns(list, all, project);
         if c.todo.is_empty() && c.progress.is_empty() && c.done.is_empty() {
             can_add = false;
             body = body.child(el().w_full().grow(1.0).center().child(col().key("board-empty").gap(14.0).items_center()
