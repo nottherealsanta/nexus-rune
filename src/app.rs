@@ -2302,7 +2302,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if s.quick_open.is_some() { crate::quick_open::close(s, tx); return true; }
         if s.centre == Centre::Settings { crate::settings::escape(s); return true; }
-        if s.centre == Centre::Board { s.centre = Centre::Session; s.model.bump(); return true; }
+        if s.centre == Centre::Board && crate::board_panel::escape(s, tx) { return true; }
+        if s.centre == Centre::Board { crate::board_panel::close(s); s.centre = Centre::Session; s.model.bump(); return true; }
         if crate::ask::escape(s, tx) { return true; }
         if crate::compose::cancel_dictation(s) { return true; }
         if let Some((sid, hid, stopping)) = s.model.selected()

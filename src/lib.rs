@@ -22,6 +22,7 @@ pub mod browser_comment;
 pub mod browser_ui;
 pub mod browser_pane;
 pub mod board;
+pub mod board_panel;
 pub mod btw;
 pub mod breadcrumbs;
 pub mod commands;

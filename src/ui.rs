@@ -343,7 +343,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     } else if s.centre == app::Centre::Board {
         let mut body = row().key("body").w_full().grow(1.0).min_h(0.0)
             .child(rail(s, k, t, dark, &mut layer).key("rail"));
-        body = body.child(crate::board::page(s, t, w - RAIL_W, h - TOP_H));
+        body = body.child(crate::board::page(s, k, t, w - RAIL_W, h - TOP_H, &mut layer));
         col().w_full().h_full().fill(t.canvas)
             .child(top_bar(s, t, dark, inset, w).key("top"))
             .child(body)

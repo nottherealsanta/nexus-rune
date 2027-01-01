@@ -3,6 +3,7 @@
 //! agent is running; clicking selects a card for the ticket panel that follows in the next task.
 
 use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::Kit;
 use rune_kit::ScrollBar;
 use serde_json::Value;
 
@@ -29,6 +30,8 @@ pub struct Board {
     pub show_all_done: bool,
     /// Tickets that need the user across all projects, for the rail entry.
     pub needs_count: usize,
+    /// The ticket panel at the right (`board_panel.rs`).
+    pub panel: crate::board_panel::Panel,
     seq: u64,
 }
 
@@ -162,6 +165,7 @@ pub fn open(s: &mut State) {
     if s.is_phone() {
         return;
     }
+    crate::board_panel::close(s);
     s.centre = Centre::Board;
     s.board.selected = None;
     s.board.show_all_done = false;
@@ -174,6 +178,7 @@ pub fn set_all(s: &mut State, all: bool) {
     if s.board.all == all {
         return;
     }
+    crate::board_panel::close(s);
     s.board.all = all;
     s.board.list = None;
     s.board.error = None;
@@ -253,6 +258,7 @@ pub fn load_rail(s: &mut State) {
 pub fn event(s: &mut State, e: &Value) {
     if e.get("type").and_then(Value::as_str) == Some("ticket.updated") {
         load_rail(s);
+        crate::board_panel::event(s, e);
         if s.centre == Centre::Board {
             load(s);
         }
@@ -285,6 +291,10 @@ pub fn key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
         return false;
     }
     match ev.key {
+        Key::Escape if s.board.panel.open => {
+            crate::board_panel::close(s);
+            true
+        }
         Key::Up | Key::Down => {
             let ids = ordered_ids(s);
             if ids.is_empty() {
@@ -301,11 +311,23 @@ pub fn key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
                 (None, true) => 0,
                 (None, false) => ids.len() - 1,
             };
-            s.board.selected = Some(ids[next].clone());
-            s.model.bump();
+            let id = ids[next].clone();
+            s.board.selected = Some(id.clone());
+            if s.board.panel.open {
+                crate::board_panel::open_ticket(s, &id);
+            } else {
+                s.model.bump();
+            }
             true
         }
-        Key::Enter => true,
+        Key::Enter => {
+            if !s.board.panel.open {
+                if let Some(id) = s.board.selected.clone() {
+                    crate::board_panel::open_ticket(s, &id);
+                }
+            }
+            true
+        }
         _ => false,
     }
 }
@@ -416,8 +438,8 @@ fn card(s: &State, t: &Tokens, v: &Value) -> El {
         .focus_selected(selected)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.board.selected = Some(id_owned.clone());
+            crate::board_panel::open_ticket(s, &id_owned);
             tx.focus("board-list", tx.by_keys());
-            s.model.bump();
         });
     if selected {
         card.fill(t.row_selected)
@@ -472,7 +494,7 @@ fn column(key: &'static str, label: &str, cards: &[&Value], s: &State, t: &Token
 }
 
 /// The Board centre view.
-pub fn page(s: &State, t: &Tokens, _w: f32, _h: f32) -> El {
+pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>) -> El {
     let mut switch = row().key("board-scope").gap(2.0).shrink();
     for (all, label, key) in [
         (false, "This project", "board-scope-project"),
@@ -571,7 +593,43 @@ pub fn page(s: &State, t: &Tokens, _w: f32, _h: f32) -> El {
             done_col = done_col.child(show);
         }
         cols_row = cols_row.child(done_col);
-        body = body.child(cols_row);
+        if s.board.panel.open {
+            let side_by_side = w - crate::board_panel::PANEL_W >= 720.0;
+            let panel = crate::board_panel::view(s, k, t, h, layer);
+            if side_by_side {
+                body = body.child(
+                    row()
+                        .key("board-body")
+                        .w_full()
+                        .grow(1.0)
+                        .shrink()
+                        .min_h(0.0)
+                        .items_stretch()
+                        .child(cols_row.grow(1.0).shrink().min_w(0.0))
+                        .child(panel),
+                );
+            } else {
+                let x = (w - crate::board_panel::PANEL_W).max(0.0);
+                body = body.child(
+                    row()
+                        .key("board-body")
+                        .w_full()
+                        .grow(1.0)
+                        .shrink()
+                        .min_h(0.0)
+                        .items_stretch()
+                        .child(cols_row)
+                        .child(
+                            panel
+                                .absolute(x, 0.0)
+                                .shadow(10.0, 28.0, rune::Color::BLACK.alpha(0.28))
+                                .paint_order(1),
+                        ),
+                );
+            }
+        } else {
+            body = body.child(cols_row);
+        }
     } else {
         body = body.center().child(
             text("Loading tickets…")
@@ -580,6 +638,7 @@ pub fn page(s: &State, t: &Tokens, _w: f32, _h: f32) -> El {
                 .key("board-loading"),
         );
     }
+    crate::board_panel::dialog(s, k, t, layer);
     col()
         .key("board-page")
         .grow(1.0)
