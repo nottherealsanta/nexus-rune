@@ -144,6 +144,16 @@ pub struct Session {
     pub stopped_handoffs: Vec<StoppedHandoff>,
     /// Core's `attention`: why the user is needed here (roots only).
     pub need: Option<Need>,
+    /// A provider rate limit holding the root session (`rate_hold` in session JSON, `session.rate_hold`).
+    pub rate_hold: Option<RateHold>,
+}
+
+/// Core holds a root session after a provider rate limit and continues it at `until` (if known).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RateHold {
+    pub until: Option<f64>,
+    pub model: String,
+    pub reason: String,
 }
 
 /// One row of the sidebar's Subagents section.
@@ -578,6 +588,11 @@ pub fn session_of(v: &Value) -> Session {
         continued_to: opt(v, "continued_to"),
         carried_to: opt(v, "carried_to"),
         need: v.get("attention").and_then(need_of),
+        rate_hold: v.get("rate_hold").filter(|x| x.is_object()).map(|h| RateHold {
+            until: h.get("until").and_then(Value::as_f64),
+            model: s(h, "model"),
+            reason: s(h, "reason"),
+        }),
     }
 }
 
@@ -873,7 +888,11 @@ impl Model {
                     if st == "busy" { self.failed.remove(sid); }
                     if let Some(ses) = self.sessions.get_mut(sid) { ses.status = st.clone(); }
                     let finished = d.get("turn_finished").and_then(Value::as_bool).unwrap_or(false);
-                    if st == "busy" && !finished { self.running.insert(sid.clone()); } else { self.running.remove(sid); self.streaming.remove(sid); }
+                    if st == "busy" && !finished { self.running.insert(sid.clone()); }
+                    else {
+                        self.running.remove(sid); self.streaming.remove(sid);
+                        if let Some(v) = self.view.as_mut().filter(|v| v.session_id == *sid) { v.retries.clear(); }
+                    }
                 }
             }
             "session.handoff_started" => {
@@ -912,6 +931,13 @@ impl Model {
                 if let Some(v) = self.view.as_mut().filter(|v| Some(v.session_id.as_str()) == sid.as_deref()) { v.add_diag(e); }
             }
             "turn.recovered" => if let Some(sid) = &sid { self.running.remove(sid); self.streaming.remove(sid); },
+            "session.rate_hold" => if let Some(sid) = &sid {
+                if let Some(ses) = self.sessions.get_mut(sid) {
+                    ses.rate_hold = if d.get("held").and_then(Value::as_bool).unwrap_or(false) {
+                        Some(RateHold { until: d.get("until").and_then(Value::as_f64), model: s(&d, "model"), reason: s(&d, "reason") })
+                    } else { None };
+                }
+            },
             "retry_scheduled" | "retry_started" | "retry_exhausted" => {
                 if ty == "retry_scheduled" && d.get("discarded").and_then(Value::as_bool) == Some(true) {
                     if let Some(sid) = &sid { self.streaming.remove(sid); }
@@ -949,12 +975,18 @@ impl Model {
                 st.speed = d.get("tokens_per_sec").and_then(Value::as_f64);
             },
             "text_delta" | "reasoning_delta" => {
+                if let Some(v) = self.view.as_mut().filter(|v| Some(v.session_id.as_str()) == sid.as_deref()) {
+                    if crate::retry_notices::running_discard(&v.retries).is_some() { v.retries.clear(); }
+                }
                 if let (Some(sid), Some(t)) = (&sid, d.get("text").and_then(Value::as_str)) {
                     let st = self.streaming.entry(sid.clone()).or_default();
                     if ty == "text_delta" { st.text.push_str(t) } else { st.reasoning.push_str(t) }
                 }
             }
             "tool_call_started" => if let Some(sid) = &sid {
+                if let Some(v) = self.view.as_mut().filter(|v| v.session_id == *sid) {
+                    if crate::retry_notices::running_discard(&v.retries).is_some() { v.retries.clear(); }
+                }
                 let st = self.streaming.entry(sid.clone()).or_default();
                 st.tools.push((s(&d, "id"), s(&d, "name"), String::new()));
             },
