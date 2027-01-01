@@ -21,6 +21,7 @@ struct Scenario {
     answer_error_once: bool,
     event_ms: Option<u64>,
     kind: &'static str,
+    long: bool,
 }
 
 struct Seen {
@@ -84,7 +85,7 @@ fn detail(summary: &Value, project_id: Option<&str>) -> Value {
     d
 }
 
-fn fixture(kind: &str) -> (Vec<Value>, HashMap<String, Value>) {
+fn fixture(kind: &str, long: bool) -> (Vec<Value>, HashMap<String, Value>) {
     let t = now();
     let decision = json!({
         "kind": "decision", "question": "Which layout should the phone board use for a ticket that needs a decision with several long choices?",
@@ -144,6 +145,17 @@ fn fixture(kind: &str) -> (Vec<Value>, HashMap<String, Value>) {
             let (k, d) = add(&id, &format!("Finished ticket number {i}"), Some("p1"), "done", None, t - 10_000.0 - i as f64, t - 900.0 - i as f64 * 60.0, Some(t - 800.0 - i as f64 * 60.0), false);
             let _ = k;
             details.insert(id, d);
+        }
+        if long && let Some(d) = details.get_mut("NEX-4") {
+            let log = d["log"].as_array_mut().unwrap();
+            for i in 0..35 {
+                log.push(json!({
+                    "time": "2027-01-01 13:00",
+                    "by": "user",
+                    "text": format!("Long history entry {i} to make the ticket page scroll past the fold before the comment box."),
+                    "images": []
+                }));
+            }
         }
         return (list, details);
     }
@@ -359,7 +371,7 @@ impl Run {
 }
 
 fn run(name: &str, size: &str, theme: &str, script: &str, at: &str, scenario: Scenario, scale: Option<&str>) -> Run {
-    let (list, details) = fixture(scenario.kind);
+    let (list, details) = fixture(scenario.kind, scenario.long);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Seen { requests: Vec::new(), scenario, answered_once: false, list, details }));
@@ -433,13 +445,13 @@ fn send_back_without_text_is_refused_and_accept_sends_the_revision() {
 #[test]
 fn text_kept_after_an_error_and_an_event() {
     let script = board_then(r#",{"t":1.9,"type":"tap","key":"NEX-1"},{"t":3.2,"type":"tap","key":"board-panel-input-NEX-1"},{"t":3.4,"type":"type","text":"keep this text"},{"t":4.6,"type":"tap","key":"board-panel-send-answer"}"#);
-    let r = run("error-line", "390x844", "light", &script, "5.4", Scenario { kind: "main", answer_error_once: true, event_ms: None }, None);
+    let r = run("error-line", "390x844", "light", &script, "5.4", Scenario { kind: "main", answer_error_once: true, event_ms: None, long: false }, None);
     assert!(r.keyed("failure"), "the error is on the failure line");
     assert!(r.has_text("Could not send the answer."), "{:?}", r.texts);
     assert!(r.has_text("keep this text"), "typed text stays after the error: {:?}", r.texts);
 
     let script = board_then(r#",{"t":1.9,"type":"tap","key":"NEX-1"},{"t":3.2,"type":"tap","key":"board-panel-input-NEX-1"},{"t":3.4,"type":"type","text":"keep this text"}"#);
-    let r = run("event-keeps-text", "390x844", "light", &script, "6.4", Scenario { kind: "main", answer_error_once: false, event_ms: Some(3600) }, None);
+    let r = run("event-keeps-text", "390x844", "light", &script, "6.4", Scenario { kind: "main", answer_error_once: false, event_ms: Some(3600), long: false }, None);
     assert!(r.count("GET", "/api/ticket/NEX-1") >= 2, "the event refetched the ticket");
     assert!(r.has_text("Updated while the ticket page was open."), "{:?}", r.texts);
     assert!(r.has_text("keep this text"), "typed text stays after the event: {:?}", r.texts);
@@ -491,6 +503,13 @@ fn every_option_is_reachable_by_scrolling_at_320_large_text() {
     let r = run("option-2-shown", "320x568", "light", &script, "5.6", Scenario { kind: "main", ..Default::default() }, Some("1.3"));
     assert!(!r.asked("POST", "/api/ticket/NEX-1/answer"), "Send answer is disabled until an option or text is there");
     assert!(r.has_text("Option 2"), "choosing option 2 shows it above the note: {:?}", r.texts);
+}
+
+#[test]
+fn a_comment_box_works_after_scrolling_a_long_ticket_page() {
+    let script = board_then(r#",{"t":1.9,"type":"tap","key":"NEX-4"},{"t":3.2,"type":"scroll","x":195,"y":400,"dy":-6000,"dur":0.25},{"t":4.4,"type":"tap","key":"board-panel-comment-NEX-4"},{"t":4.6,"type":"type","text":"Phone comment"},{"t":5.6,"type":"tap","key":"board-panel-comment-button"}"#);
+    let r = run("long-comment", "390x844", "light", &script, "6.8", Scenario { kind: "main", long: true, ..Default::default() }, None);
+    assert_eq!(r.body("POST", "/api/ticket/NEX-4/comment"), json!({"text": "Phone comment"}), "typed comment reaches Core");
 }
 
 #[test]

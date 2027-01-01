@@ -20,6 +20,12 @@ fn nonempty<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str).filter(|x| !x.trim().is_empty())
 }
 
+/// A control disabled by its state dims like the desktop's.
+fn disabled(e: El, off: bool) -> El {
+    let e = e.disabled(off);
+    if off { e.opacity(0.45) } else { e }
+}
+
 fn needs_you(v: &Value) -> Option<&Value> { v.get("needs_you").filter(|n| !n.is_null()) }
 
 fn kind_word(kind: &str) -> &'static str {
@@ -361,8 +367,8 @@ fn detail_content(s: &State, id: &str, d: &Value, t: &Tokens) -> El {
                 }
                 let ring = el().size(18.0, 18.0).radius(9.0).border(1.5, if on { t.text } else { t.border_strong }).center();
                 let ring = if on { ring.child(el().size(8.0, 8.0).radius(4.0).fill(t.text)) } else { ring };
-                let r = row().key(format!("board-panel-option-{id}-{}", i + 1)).w_full().min_h(TARGET).py(8.0).gap(10.0)
-                    .items_start().role("radio").label(format!("Option {}: {label}", i + 1)).checked(on).disabled(busy)
+                let r = disabled(row().key(format!("board-panel-option-{id}-{}", i + 1)).w_full().min_h(TARGET).py(8.0).gap(10.0)
+                    .items_start().role("radio").label(format!("Option {}: {label}", i + 1)).checked(on), busy)
                     .press_fill(t.hover);
                 let r = if on { r.fill(t.row_selected) } else { r };
                 rows = rows.child(r
@@ -533,8 +539,8 @@ fn comment_box(s: &State, id: &str, _k: &Kit, t: &Tokens, dark: bool) -> El {
         .on_change(|s: &mut State, _| s.model.bump());
     let idc = id.to_owned();
     let busy = s.board.panel.busy;
-    let b = style::button("board-panel-comment-button", "Comment", Kind::Outlined, t, t.canvas).w_full()
-        .disabled(busy).on_press(move |s: &mut State, _: &mut Tx| board_panel::comment(s, &idc));
+    let b = disabled(style::button("board-panel-comment-button", "Comment", Kind::Outlined, t, t.canvas).w_full(), busy)
+        .on_press(move |s: &mut State, _: &mut Tx| board_panel::comment(s, &idc));
     let mut field = composer_kit(dark).clone();
     field.metrics.text_area = Some(rune_kit::TextAreaMetrics { style: style::body(400.0), padding: 0.0 });
     col().key("board-panel-comment-block").w_full().gap(6.0)
@@ -564,7 +570,7 @@ fn answer_area(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool, home: f32) 
     if kind == "session" {
         if !session_id.is_empty() {
             let sid = session_id.clone();
-            stack = stack.child(padded(full_button("board-panel-open-session", "Open session", true, t).disabled(busy)
+            stack = stack.child(padded(disabled(full_button("board-panel-open-session", "Open session", true, t), busy)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     let sid = sid.clone();
                     phone::push(s, tx, move |s, _| { phone::open(s, sid.clone()); s.phone.from_ticket = true; });
@@ -576,9 +582,9 @@ fn answer_area(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool, home: f32) 
         let a = idc.clone();
         let sb = idc.clone();
         stack = stack.child(row().w_full().pl(EDGE).pr(RIGHT).gap(8.0)
-            .child(style::button("board-panel-accept", "Accept", Kind::Filled, t, t.canvas).grow(1.0).flex_basis(0.0).disabled(busy)
+            .child(disabled(style::button("board-panel-accept", "Accept", Kind::Filled, t, t.canvas).grow(1.0).flex_basis(0.0), busy)
                 .on_press(move |s: &mut State, _: &mut Tx| board_panel::accept(s, &a)))
-            .child(style::button("board-panel-send-back", "Send back", Kind::Outlined, t, t.canvas).grow(1.0).flex_basis(0.0).disabled(busy)
+            .child(disabled(style::button("board-panel-send-back", "Send back", Kind::Outlined, t, t.canvas).grow(1.0).flex_basis(0.0), busy)
                 .on_press(move |s: &mut State, _: &mut Tx| board_panel::send_back(s, &sb))));
         has = true;
     } else if kind == "decision" || kind == "blocked" {
@@ -587,22 +593,22 @@ fn answer_area(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool, home: f32) 
         stack = stack.child(draft_area(s, id, k, dark, placeholder, "Answer", chosen.map(|i| format!("Option {}", i + 1))));
         let send = idc.clone();
         let draft_empty = s.board.panel.drafts.get(id).map(|d| d.text.trim().is_empty()).unwrap_or(true);
-        stack = stack.child(padded(full_button("board-panel-send-answer", "Send answer", true, t)
-            .disabled(busy || (chosen.is_none() && draft_empty))
+        stack = stack.child(padded(disabled(full_button("board-panel-send-answer", "Send answer", true, t),
+            busy || (chosen.is_none() && draft_empty))
             .on_press(move |s: &mut State, _: &mut Tx| board_panel::send_answer(s, &send))));
         has = true;
     } else if status == "todo" {
         stack = stack.child(draft_area(s, id, k, dark, "Optional message", "Message", None));
         let (label, directory) = board_panel::start_target(s, d);
         let start = idc.clone();
-        stack = stack.child(padded(full_button("board-panel-start", &label, true, t).disabled(busy)
+        stack = stack.child(padded(disabled(full_button("board-panel-start", &label, true, t), busy)
             .on_press(move |s: &mut State, _: &mut Tx| board_panel::send_start(s, &start, directory.clone()))));
         has = true;
     } else if status == "in_progress" {
         if session_busy {
             if !session_id.is_empty() {
                 let sid = session_id.clone();
-                stack = stack.child(padded(full_button("board-panel-open-session", "Open session", true, t).disabled(busy)
+                stack = stack.child(padded(disabled(full_button("board-panel-open-session", "Open session", true, t), busy)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         let sid = sid.clone();
                         phone::push(s, tx, move |s, _| { phone::open(s, sid.clone()); s.phone.from_ticket = true; });
@@ -612,7 +618,7 @@ fn answer_area(s: &State, id: &str, k: &Kit, t: &Tokens, dark: bool, home: f32) 
         } else {
             stack = stack.child(draft_area(s, id, k, dark, "Optional message", "Message", None));
             let cont = idc.clone();
-            stack = stack.child(padded(full_button("board-panel-continue", "Continue", true, t).disabled(busy)
+            stack = stack.child(padded(disabled(full_button("board-panel-continue", "Continue", true, t), busy)
                 .on_press(move |s: &mut State, _: &mut Tx| board_panel::send_start(s, &cont, None))));
             has = true;
         }
@@ -695,8 +701,7 @@ fn ticket_menu(s: &State, t: &Tokens, dark: bool, bottom: f32, layer: &mut Vec<E
                 .child(row().w_full().gap(8.0)
                     .child(style::button("board-panel-delete-cancel", "Cancel", Kind::Outlined, t, t.raised).grow(1.0).flex_basis(0.0)
                         .on_press(|s: &mut State| { s.board.panel.delete_confirm = false; s.model.bump(); }))
-                    .child(style::button("board-panel-delete-confirm-button", "Delete", Kind::Filled, t, t.raised).grow(1.0).flex_basis(0.0)
-                        .disabled(busy)
+                    .child(disabled(style::button("board-panel-delete-confirm-button", "Delete", Kind::Filled, t, t.raised).grow(1.0).flex_basis(0.0), busy)
                         .label("Delete this ticket")
                         .on_press(move |s: &mut State, _: &mut Tx| board_panel::delete(s, &idc)))));
         layer.push(crate::phone_sheet::modal(s, "ticket-delete-layer", dark, card, |s| {
@@ -728,8 +733,8 @@ fn ticket_new_sheet(s: &State, _k: &Kit, t: &Tokens, dark: bool, bottom: f32, h:
         .child(col().w_full().pb(8.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border).child(control));
     let project = s.ticket_new.project.as_ref()
         .and_then(|id| s.model.projects.get(id)).map(|p| p.name.clone()).unwrap_or_else(|| "No project".into());
-    let project_row = row().key("ticket-new-project").w_full().min_h(48.0).pl(EDGE).pr(RIGHT).gap(8.0).center_y()
-        .role("button").label(format!("Project: {project}. Choose project")).disabled(busy)
+    let project_row = disabled(row().key("ticket-new-project").w_full().min_h(48.0).pl(EDGE).pr(RIGHT).gap(8.0).center_y()
+        .role("button").label(format!("Project: {project}. Choose project")), busy)
         .press_fill(t.hover)
         .child(text(project.clone()).font(style::list(400.0)).color(t.text).truncate().grow(1.0).shrink().min_w(0.0))
         .child(glyph(&ic::CHEVRON_DOWN, 16.0, t.secondary))
@@ -747,8 +752,8 @@ fn ticket_new_sheet(s: &State, _k: &Kit, t: &Tokens, dark: bool, bottom: f32, h:
         } else {
             el().size(20.0, 20.0).radius(3.0).border(1.5, t.border_strong)
         };
-        body = body.child(row().key("ticket-new-worktree").w_full().min_h(TARGET).pl(EDGE).pr(RIGHT).gap(10.0).center_y()
-            .role("checkbox").label("Work in a new worktree").checked(on).disabled(busy).press_fill(t.hover)
+        body = body.child(disabled(row().key("ticket-new-worktree").w_full().min_h(TARGET).pl(EDGE).pr(RIGHT).gap(10.0).center_y()
+            .role("checkbox").label("Work in a new worktree").checked(on), busy).press_fill(t.hover)
             .child(boxed)
             .child(text("Work in a new worktree").font(style::list(400.0)).color(t.text))
             .on_press(|s: &mut State| { if !s.ticket_new.busy { s.ticket_new.worktree = !s.ticket_new.worktree; s.model.bump(); } }));
@@ -758,11 +763,11 @@ fn ticket_new_sheet(s: &State, _k: &Kit, t: &Tokens, dark: bool, bottom: f32, h:
     }
     let enabled = ticket_new::can_create(s);
     let has_project = s.ticket_new.project.is_some();
-    let create = style::button("ticket-new-create", "Create", if has_project { Kind::Outlined } else { Kind::Filled }, t, t.raised)
-        .w_full().disabled(!enabled)
+    let create = disabled(style::button("ticket-new-create", "Create", if has_project { Kind::Outlined } else { Kind::Filled }, t, t.raised)
+        .w_full(), !enabled)
         .on_press(|s: &mut State, _: &mut Tx| ticket_new::submit(s, false));
-    let start = style::button("ticket-new-create-start", "Create and start", if has_project { Kind::Filled } else { Kind::Outlined }, t, t.raised)
-        .w_full().disabled(!enabled || !has_project)
+    let start = disabled(style::button("ticket-new-create-start", "Create and start", if has_project { Kind::Filled } else { Kind::Outlined }, t, t.raised)
+        .w_full(), !enabled || !has_project)
         .on_press(|s: &mut State, _: &mut Tx| ticket_new::submit(s, true));
     let buttons = col().key("ticket-new-buttons").w_full().pl(EDGE).pr(RIGHT).pt(8.0).pb(4.0).gap(8.0)
         .child(create).child(start);
