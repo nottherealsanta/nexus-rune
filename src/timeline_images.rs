@@ -25,6 +25,8 @@ pub struct MarkdownImages {
     loaded: HashMap<(String, String), rune::Image>,
     requested: HashSet<(String, String)>,
     failed: HashSet<(String, String)>,
+    /// Failed while the reply naming them still streamed; fetched once more when its message is stored.
+    early: HashSet<(String, String)>,
     pending: HashMap<(String, String), Vec<u8>>,
     scanned: Option<(u64, u64)>,
     /// Bumped when an image arrives, so memoised client views rebuild with the new snapshot.
@@ -214,6 +216,11 @@ pub fn poll_markdown(s: &mut State) {
     let stamp = (s.model.version, s.model.stream_version);
     if s.markdown_images.scanned == Some(stamp) { return; }
     s.markdown_images.scanned = Some(stamp);
+    let settled: Vec<_> = s.markdown_images.early.iter().filter(|key| stored(s, key)).cloned().collect();
+    for key in settled {
+        s.markdown_images.early.remove(&key);
+        load_markdown(s, key.0, key.1);
+    }
     if s.is_phone() {
         // A streaming reply grows in a row that was already reported, so its pictures are queued here.
         let found: Vec<_> = s.model.streaming.iter().filter(|(id, _)| s.model.selected() == Some(id.as_str()))
@@ -239,9 +246,20 @@ pub fn poll_markdown(s: &mut State) {
     for (session, src) in found { load_markdown(s, session, src); }
 }
 
+/// Whether a stored assistant message on screen names this picture, rather than only a streaming reply.
+fn stored(s: &State, (session, src): &(String, String)) -> bool {
+    s.model.view.iter().chain(s.peers.values())
+        .filter(|view| view.session_id == *session)
+        .flat_map(|view| &view.messages)
+        .filter(|message| message.role == "assistant")
+        .flat_map(|message| &message.parts)
+        .any(|part| matches!(part, Part::Text { text, .. } if text.contains("![") && image_sources(text).contains(src)))
+}
+
 fn load_markdown(s: &mut State, session: String, src: String) {
     let key = (session, src);
-    if s.markdown_images.requested.contains(&key) || s.markdown_images.failed.contains(&key) { return; }
+    let images = &s.markdown_images;
+    if images.requested.contains(&key) || images.failed.contains(&key) || images.early.contains(&key) { return; }
     match source(&key.1) {
         // Remote images are out of scope here; remember the skip so polling does not repeat it.
         Source::Remote => { s.markdown_images.failed.insert(key); }
@@ -273,6 +291,8 @@ fn load_data(s: &mut State, session: &str, src: &str) {
 fn load_core(s: &mut State, key: (String, String), limit: usize) {
     let (session, src) = key.clone();
     let path = fetch_path(&session, &src);
+    // Core may refuse a source no stored message names yet, so only a later failure is final.
+    let settled = stored(s, &key);
     s.markdown_images.pending.insert(key.clone(), Vec::new());
     net::open_stream(&s.handle, path, Arc::new(AtomicBool::new(false)), Arc::new(move |s: &mut State, event, tx| {
         // A finished fetch frees a slot; the next frame fills it.
@@ -298,7 +318,14 @@ fn load_core(s: &mut State, key: (String, String), limit: usize) {
                         return;
                     }
                 }
-                s.markdown_images.failed.insert(key.clone());
+                if settled {
+                    s.markdown_images.failed.insert(key.clone());
+                } else {
+                    s.markdown_images.requested.remove(&key);
+                    s.markdown_images.early.insert(key.clone());
+                    // The message may have been stored meanwhile: look again on the next frame.
+                    s.markdown_images.scanned = None;
+                }
             }
             StreamMsg::Open { .. } => {}
         }

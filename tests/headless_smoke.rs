@@ -83,6 +83,20 @@ fn stream_body(path: &str, d: &Deleted) -> Option<String> {
 fn retry_discard_body(path: &str, d: &Deleted) -> Option<String> {
     match path.split('?').next() {
         Some("/api/event") => Some("SSE-DISCARD".into()),
+        _ => retry_session_body(path, d),
+    }
+}
+
+/// A reply naming a picture streams, then its message is stored. Core refuses the picture until then.
+fn streamed_image_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
+        Some("/api/event") => Some("SSE-IMAGE".into()),
+        _ => retry_session_body(path, d),
+    }
+}
+
+fn retry_session_body(path: &str, d: &Deleted) -> Option<String> {
+    match path.split('?').next() {
         Some("/api/snapshot") => Some(format!(
             r#"{{"watermark":{{"generation":"log_discard","head":1,"head_cursor":"log_discard:1","floor":0}},
                 "projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}}],
@@ -1929,6 +1943,18 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
         let _ = stream.write_all(bytes);
         return;
     }
+    if path.starts_with("/api/session/s1/image?") {
+        // The request is already logged, so the first one sees itself.
+        if log.lock().unwrap().iter().filter(|line| line.contains("/api/session/s1/image?")).count() < 2 {
+            let body = r#"{"error":"src is not referenced by this session's messages"}"#;
+            let _ = write!(stream, "HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body);
+            return;
+        }
+        let bytes = include_bytes!("../assets/fixtures/clipboard.png");
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", bytes.len());
+        let _ = stream.write_all(bytes);
+        return;
+    }
     if path.contains("/api/browser/tabs/") {
         if path.contains("/screenshot") {
             let bytes = include_bytes!("../assets/fixtures/clipboard.png");
@@ -2044,6 +2070,21 @@ fn answer(mut stream: TcpStream, serve: Body, log: Log, deleted: Deleted) {
             let _ = write!(stream, "event: session.status\ndata: {busy}\n\n");
             let _ = stream.flush();
             thread::sleep(std::time::Duration::from_millis(1500));
+        }
+        if script.as_deref() == Some("SSE-IMAGE") {
+            thread::sleep(std::time::Duration::from_millis(1200));
+            let text = "Here it is.\n\n![The start screen](/tmp/shots/start.png)\n\nThat is all.";
+            let delta = serde_json::json!({"seq":2,"time":2.0,"type":"text_delta","session_id":"s1",
+                "data":{"type":"text_delta","text":text},"id":null});
+            let _ = write!(stream, "event: text_delta\ndata: {delta}\n\n");
+            let _ = stream.flush();
+            thread::sleep(std::time::Duration::from_millis(1200));
+            log.lock().unwrap().push("STORED".into());
+            let added = serde_json::json!({"seq":3,"time":3.0,"type":"message.added","session_id":"s1",
+                "data":{"id":"a1","seq":2,"role":"assistant","created":3.0,"parts":[{"type":"text","text":text}]},"id":null});
+            let _ = write!(stream, "event: message.added\ndata: {added}\n\n");
+            let _ = stream.flush();
+            thread::sleep(std::time::Duration::from_millis(6000));
         }
         if script.as_deref() == Some("SSE-DISCARD") {
             thread::sleep(std::time::Duration::from_millis(150));
@@ -3163,6 +3204,14 @@ fn timeline_images_fetch_and_open() {
     assert!(r.log.iter().any(|line| line == "GET /api/artifact/art_user"), "{:?}", r.log);
     assert!(r.log.iter().any(|line| line == "GET /api/artifact/art_tool"), "{:?}", r.log);
     assert!(r.texts().iter().filter(|text| **text == "user.png").count() >= 2, "image preview did not open");
+}
+
+#[test]
+fn a_picture_refused_while_its_reply_streams_loads_once_the_message_is_stored() {
+    let r = run_client_at("image-streamed", "1200x800", Some("s1"), None, "5.0", fake_core(streamed_image_body));
+    let steps: Vec<_> = r.log.iter().filter(|l| *l == "STORED" || l.contains("/image?")).map(String::as_str).collect();
+    let fetch = "GET /api/session/s1/image?src=%2Ftmp%2Fshots%2Fstart.png";
+    assert_eq!(steps, [fetch, "STORED", fetch], "{:?}", r.texts());
 }
 
 #[test]

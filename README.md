@@ -132,7 +132,7 @@ Zen mode (`layout.zen`, Ctrl+X then `z`) hides the project rail, both sidebars a
 
 ## Images in replies
 
-Assistant Markdown images (`![alt](src)`) are drawn scaled to the column width, keeping their aspect ratio. `data:image/...;base64,` sources decode locally; relative, absolute, `~` and `file://` sources are read from Core through the authenticated `GET /api/session/{session_id}/image?src=…` route (up to 64 MiB), cached per session and source. `http(s)://` sources stay as the fallback text, and a source Core cannot provide keeps the broken-image fallback without being fetched again.
+Assistant Markdown images (`![alt](src)`) are drawn scaled to the column width, keeping their aspect ratio. `data:image/...;base64,` sources decode locally; relative, absolute, `~` and `file://` sources are read from Core through the authenticated `GET /api/session/{session_id}/image?src=…` route (up to 64 MiB), cached per session and source. `http(s)://` sources stay as the fallback text, and a source Core cannot provide keeps the broken-image fallback without being fetched again. A fetch that fails while its reply is still streaming is not final: it is made once more when the message is stored.
 
 ## Links in replies
 
