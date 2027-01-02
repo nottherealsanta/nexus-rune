@@ -313,12 +313,20 @@ fn clock(at: &Value, format: &str) -> String {
     }
 }
 
+/// The name of the General agent that runs this automation.
+fn general_agent(s: &State, summary: &Value) -> Option<String> {
+    let id = summary["general_agent"].as_str()?;
+    Some(s.model.general.name_for(id).unwrap_or(id).to_owned())
+}
+
 /// Everything shown when an automation's entry opens (the TUI's `automation_details`).
 /// The same data with extra accounts' refs named by their label.
 fn named_models(s: &State, summary: &Value, detail: Option<&Value>) -> (Value, Option<Value>) {
     let name = |v: &mut Value| if let Some(r) = v.as_str() { *v = Value::from(crate::accounts::ref_text(s, r)); };
     let mut summary = summary.clone();
     if let Some(model) = summary.get_mut("model") { name(model); }
+    // A routine's agent is a General agent, known by its name.
+    if let Some(agent) = general_agent(s, &summary) { summary["agent"] = agent.into(); }
     let mut detail = detail.cloned();
     for firing in detail.iter_mut().flat_map(|d| d["firings"].as_array_mut()).flatten() {
         for key in ["check", "grouping"] {
@@ -455,6 +463,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         let enabled = a["enabled"] != false;
         let error = a["error"].as_str().map(str::to_owned);
         let mut meta: Vec<(String, rune::Color)> = Vec::new();
+        if let Some(agent) = general_agent(s, a) { meta.push((agent, t.muted)); }
         if error.is_none() { meta.push((a["schedule"].as_str().unwrap_or("").to_owned(), t.muted)); }
         if error.is_some() { meta.push(("error".into(), t.error)); }
         else if !active && !enabled { meta.push(("off in its file".into(), t.muted)); }
@@ -558,6 +567,18 @@ mod tests {
         assert_eq!(condition_result(&json!({"matched": 7, "matches": keys})).as_deref(),
             Some("7 matched: K0, K1, K2, K3, K4 +2 more"));
         assert_eq!(condition_result(&json!({})), None);
+    }
+
+    #[test]
+    fn a_routine_names_its_general_agent() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (100.0, 100.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.model.apply_general_agents(&json!({"agents": [{"id": "annie", "name": "Annie"}], "problems": []}));
+        let routine = json!({"schedule": "cron 0 19 * * *", "general_agent": "annie", "agent": null, "path": "a.md"});
+        assert_eq!(general_agent(&s, &routine).as_deref(), Some("Annie"));
+        let (shown, _) = named_models(&s, &routine, None);
+        assert!(details_text(&shown, None, "24h").contains("Agent: Annie"));
+        assert_eq!(general_agent(&s, &json!({"agent": "build", "general_agent": null})), None);
     }
 
     #[test]
