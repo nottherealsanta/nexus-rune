@@ -1830,6 +1830,7 @@ fn usage_result(s: &mut State, r: Result<Value, String>, _: &mut Tx) {
 
 /// `voice.dictate`: the first press records, the next stops and transcribes into the composer.
 pub fn dictate(s: &mut State) {
+    if s.ticket_new.open && s.ticket_new.busy { return; }
     if s.voice.recording.is_some() { crate::compose::dictation_stopped(s); return; }
     if crate::manager::call_active(s) { crate::manager::stop_call(s); }
     crate::voice::begin_dictation(s);
@@ -2437,7 +2438,7 @@ pub fn option_other(s: &mut State) {
 }
 
 pub fn option_event(s: &mut State, right: bool, pressed: bool, alone: bool, inferred: bool, tx: &mut Tx) {
-    if !s.voice.option_key.unwrap_or(true) || s.centre != Centre::Session || s.is_phone() || s.palette.is_some() || s.quick_open.is_some() || s.picker.is_some() || s.switcher.is_some() {
+    if !s.voice.option_key.unwrap_or(true) || (s.centre != Centre::Session && !s.ticket_new.open) || s.is_phone() || s.palette.is_some() || s.quick_open.is_some() || s.picker.is_some() || s.switcher.is_some() {
         s.voice.option_gesture.reset();
         return;
     }

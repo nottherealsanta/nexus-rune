@@ -23,6 +23,7 @@ struct Scenario {
     kind: &'static str,
     long: bool,
     start_fails: bool,
+    dictation: Option<&'static str>,
 }
 
 struct Seen {
@@ -376,6 +377,7 @@ impl Run {
 }
 
 fn run(name: &str, size: &str, theme: &str, script: &str, at: &str, scenario: Scenario, scale: Option<&str>) -> Run {
+    let dictation = scenario.dictation;
     let (list, details) = fixture(scenario.kind, scenario.long);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -395,12 +397,18 @@ fn run(name: &str, size: &str, theme: &str, script: &str, at: &str, scenario: Sc
         .arg("--script").arg(&file)
         .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir).env_remove("NEXUS_RUNE_SESSION");
     if let Some(scale) = scale { cmd.env("NEXUS_RUNE_TEXT_SCALE", scale); } else { cmd.env_remove("NEXUS_RUNE_TEXT_SCALE"); }
+    if let Some(mode) = dictation { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", mode); }
+    else { cmd.env_remove("NEXUS_RUNE_DICTATION_DISPLAY_TEST"); }
     let out = cmd.output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     if !name.starts_with("snap-") {
         let keep = std::path::Path::new("/tmp/nexus-tickets/phone");
         let _ = std::fs::create_dir_all(keep);
         let _ = std::fs::copy(&snap, keep.join(format!("{name}.png")));
+        if let Ok(keep) = std::env::var("NEXUS_RUNE_SNAP_DIR") {
+            let _ = std::fs::create_dir_all(&keep);
+            let _ = std::fs::copy(&snap, std::path::Path::new(&keep).join(format!("{name}.png")));
+        }
     }
     let v: Value = serde_json::from_slice(&std::fs::read(&tree).unwrap()).unwrap();
     let elements = v["elements"].as_array().unwrap().clone();
@@ -452,13 +460,13 @@ fn send_back_without_text_is_refused_and_accept_sends_the_revision() {
 #[test]
 fn text_kept_after_an_error_and_an_event() {
     let script = board_then(r#",{"t":1.9,"type":"tap","key":"NEX-1"},{"t":3.2,"type":"tap","key":"board-panel-input-NEX-1"},{"t":3.4,"type":"type","text":"keep this text"},{"t":4.6,"type":"tap","key":"board-panel-send-answer"}"#);
-    let r = run("error-line", "390x844", "light", &script, "5.4", Scenario { kind: "main", answer_error_once: true, event_ms: None, long: false, start_fails: false }, None);
+    let r = run("error-line", "390x844", "light", &script, "5.4", Scenario { kind: "main", answer_error_once: true, event_ms: None, long: false, start_fails: false, dictation: None }, None);
     assert!(r.keyed("failure"), "the error is on the failure line");
     assert!(r.has_text("Could not send the answer."), "{:?}", r.texts);
     assert!(r.has_text("keep this text"), "typed text stays after the error: {:?}", r.texts);
 
     let script = board_then(r#",{"t":1.9,"type":"tap","key":"NEX-1"},{"t":3.2,"type":"tap","key":"board-panel-input-NEX-1"},{"t":3.4,"type":"type","text":"keep this text"}"#);
-    let r = run("event-keeps-text", "390x844", "light", &script, "6.4", Scenario { kind: "main", answer_error_once: false, event_ms: Some(3600), long: false, start_fails: false }, None);
+    let r = run("event-keeps-text", "390x844", "light", &script, "6.4", Scenario { kind: "main", answer_error_once: false, event_ms: Some(3600), long: false, start_fails: false, dictation: None }, None);
     assert!(r.count("GET", "/api/ticket/NEX-1") >= 2, "the event refetched the ticket");
     assert!(r.has_text("Updated while the ticket page was open."), "{:?}", r.texts);
     assert!(r.has_text("keep this text"), "typed text stays after the event: {:?}", r.texts);
@@ -606,4 +614,19 @@ fn a_picture_opens_the_phone_viewer() {
     let r = run("picture", "390x844", "light", &script, "4.8", Scenario { kind: "main", ..Default::default() }, None);
     assert!(r.keyed("image-preview-dialog"), "the viewer opens over the ticket");
     assert!(r.keyed("image-preview-close"), "the viewer has a close button");
+}
+
+#[test]
+fn the_phone_ticket_sheet_has_the_mic_and_live_dictation_preview() {
+    let script = board_then(r#",{"t":1.8,"type":"tap","key":"board-new"}"#);
+    let rest = run("dictation-phone-rest", "390x844", "light", &script, "3.0", Scenario { kind: "main", ..Default::default() }, None);
+    let mic = rest.el("ticket-new-mic").expect("the phone ticket sheet has a mic button");
+    assert_eq!(mic["label"].as_str(), Some("Dictate the ticket"));
+    assert!(rest.keyed("ticket-new-goal"));
+    assert!(!rest.has_text("Listening…"));
+
+    let preview = run("dictation-phone-preview", "390x844", "light", &script, "3.2",
+        Scenario { kind: "main", dictation: Some("ticket-text"), ..Default::default() }, None);
+    assert!(preview.has_text("hello from dictation"), "{:?}", preview.texts);
+    assert!(preview.keyed("ticket-new-mic"));
 }

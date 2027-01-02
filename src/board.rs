@@ -96,6 +96,11 @@ pub(crate) fn working(s: &State, v: &Value) -> bool {
     is_busy(v) || v["session"]["id"].as_str().is_some_and(|id| s.model.busy(id))
 }
 
+/// Working dots have the colour of the session's agent, as on its row.
+pub(crate) fn work_color(s: &State, v: &Value, t: &Tokens) -> rune::Color {
+    v["session"]["id"].as_str().and_then(|id| s.model.sessions.get(id)).map_or(t.info, |x| crate::theme::agent_color(t, &x.agent))
+}
+
 /// What the ticket's session and its subagents keep open: running shells and browser tabs.
 fn open_work(s: &State, v: &Value) -> (u64, usize) {
     let Some(ses) = v["session"]["id"].as_str().and_then(|id| s.model.sessions.get(id)) else { return (0, 0) };
@@ -502,7 +507,7 @@ fn card(s: &State, k: &Kit, t: &Tokens, v: &Value) -> El {
     let mark = if needs.is_some() {
         Some(crate::ui::needs_mark(t, 8.0))
     } else if busy {
-        Some(rune_kit::Spinner::new().size(12.0).color(t.info).build(k).key(format!("board-working-{id}")))
+        Some(rune_kit::Spinner::new().size(12.0).color(work_color(s, v, t)).build(k).key(format!("board-working-{id}")))
     } else if crate::ui::show_running_shells(shells, busy) {
         // As on a session row: nobody works, but a shell still runs.
         Some(el().size(16.0, 20.0).child(crate::ui::running_shells_mark(id, t)))

@@ -93,6 +93,7 @@ fn answer(mut conn: TcpStream, core: Arc<Mutex<Core>>) {
         (_, "/api/model") => json(&mut conn, "200 OK", r#"{"models":[]}"#),
         (_, "/api/config") => json(&mut conn, "200 OK", r#"{"values":{},"revision":"rev1"}"#),
         (_, "/api/manager") => json(&mut conn, "200 OK", r#"{"enabled":false}"#),
+        (_, "/api/voice") => json(&mut conn, "200 OK", r#"{"stt":{"state":"absent","repo":"org/speech","size":1000}}"#),
         _ if bare.starts_with("/api/event") => {
             let _ = conn.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\nevent: server.connected\ndata: {}\n\n");
         }
@@ -103,10 +104,11 @@ fn answer(mut conn: TcpStream, core: Arc<Mutex<Core>>) {
 struct Options {
     create_error: bool,
     start_error: bool,
+    dictation: Option<&'static str>,
 }
 
 impl Default for Options {
-    fn default() -> Self { Options { create_error: false, start_error: false } }
+    fn default() -> Self { Options { create_error: false, start_error: false, dictation: None } }
 }
 
 struct Run {
@@ -120,6 +122,9 @@ impl Run {
     }
     fn texts(&self) -> Vec<&str> {
         self.elements.iter().filter_map(|e| e.get("text").and_then(|t| t.as_str())).collect()
+    }
+    fn el(&self, key: &str) -> Option<&serde_json::Value> {
+        self.elements.iter().find(|e| e.get("key").and_then(|k| k.as_str()) == Some(key))
     }
     fn asked(&self, method: &str, path: &str) -> bool {
         self.requests.iter().any(|r| r.0 == method && r.1 == path)
@@ -152,11 +157,13 @@ fn run(name: &str, size: &str, theme: &str, script: &str, at: &str, opts: Option
     let snap = dir.join("shot.png");
     let file = dir.join("script.json");
     std::fs::write(&file, script).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_nexus-rune"))
-        .args(["--realtime", "--at", at, "--size", size, "--theme", theme, "--snap"]).arg(&snap)
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_nexus-rune"));
+    cmd.args(["--realtime", "--at", at, "--size", size, "--theme", theme, "--snap"]).arg(&snap)
         .arg("--tree").arg(&tree).arg("--script").arg(&file)
-        .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir)
-        .output().unwrap();
+        .env("NEXUS_URL", &url).env("NEXUS10_HOME", &dir);
+    if let Some(mode) = opts.dictation { cmd.env("NEXUS_RUNE_DICTATION_DISPLAY_TEST", mode); }
+    else { cmd.env_remove("NEXUS_RUNE_DICTATION_DISPLAY_TEST"); }
+    let out = cmd.output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     if let Ok(keep) = std::env::var("NEXUS_RUNE_SNAP_DIR") {
         let _ = std::fs::create_dir_all(&keep);
@@ -240,6 +247,28 @@ fn an_empty_title_uses_the_goals_first_line_and_cmd_enter_creates() {
 }
 
 #[test]
+fn the_ticket_form_shows_the_mic_and_live_dictation_in_light_and_dark() {
+    let open = r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.8,"type":"tap","key":"board-new-ticket"}]"#;
+    for theme in ["light", "dark"] {
+        let rest = run(&format!("dictation-desktop-{theme}-rest"), "1200x800", theme, open, "2.6", Options::default());
+        let mic = rest.el("ticket-new-mic").expect("the ticket mic is in the footer");
+        assert_eq!(mic["label"].as_str(), Some("Dictate the ticket"));
+        assert!(rest.keyed("ticket-new-goal"));
+        assert!(!rest.texts().contains(&"Listening…"));
+
+        let listening = run(&format!("dictation-desktop-{theme}-listening"), "1200x800", theme, open, "2.6",
+            Options { dictation: Some("listening"), ..Default::default() });
+        let mic = listening.el("ticket-new-mic").expect("the ticket mic is in the footer");
+        assert_eq!(mic["label"].as_str(), Some("Stop dictation and insert"));
+
+        let preview = run(&format!("dictation-desktop-{theme}-preview"), "1200x800", theme, open, "2.8",
+            Options { dictation: Some("ticket-text"), ..Default::default() });
+        assert!(preview.texts().iter().any(|t| t.contains("hello from dictation")), "{:?}", preview.texts());
+        assert!(preview.keyed("ticket-new-mic"));
+    }
+}
+
+#[test]
 fn no_project_hides_the_worktree_choice_and_create_and_start_and_switches_scope_to_all() {
     let ui = r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.8,"type":"tap","key":"board-new-ticket"},
         {"t":2.2,"type":"type","text":"Global idea"},{"t":3.6,"type":"tap","key":"ticket-new-project-trigger"},
@@ -286,6 +315,34 @@ fn esc_keeps_the_draft_for_the_next_open() {
     assert!(r.elements.iter().any(|e| e.to_string().contains("Kept goal")), "goal kept: {:?}", r.texts());
     assert!(r.keyed("ticket-new-create"), "the buttons are enabled again");
     assert!(!r.asked("POST", "/api/ticket"));
+}
+
+#[test]
+fn escape_cancels_ticket_dictation_first_and_the_next_escape_closes_the_form() {
+    let once = r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.8,"type":"tap","key":"board-new-ticket"},{"t":2.4,"type":"key","name":"Escape"}]"#;
+    let r = run("esc-dictation-cancel", "1200x800", "light", once, "3.0",
+        Options { dictation: Some("listening"), ..Default::default() });
+    assert!(r.keyed("ticket-new-title"), "the first Escape keeps the form open");
+    assert_eq!(r.el("ticket-new-mic").unwrap()["label"].as_str(), Some("Dictate the ticket"), "dictation was cancelled");
+
+    let twice = r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.8,"type":"tap","key":"board-new-ticket"},{"t":2.4,"type":"key","name":"Escape"},{"t":3.0,"type":"key","name":"Escape"}]"#;
+    let r = run("esc-dictation-close", "1200x800", "light", twice, "3.6",
+        Options { dictation: Some("listening"), ..Default::default() });
+    assert!(!r.keyed("ticket-new-title"), "the next Escape closes the form");
+    assert!(r.keyed("board-page"));
+}
+
+#[test]
+fn the_model_download_consent_shows_above_the_new_ticket_form() {
+    let script = r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.8,"type":"tap","key":"board-new-ticket"},
+        {"t":2.6,"type":"tap","key":"ticket-new-mic"}]"#;
+    let r = run("dictation-consent", "1200x800", "light", script, "3.8", Options::default());
+    assert!(r.keyed("confirm-dialog"), "the consent dialog is shown");
+    assert!(r.keyed("ticket-new-title"), "the form stays open behind it");
+    assert!(r.texts().iter().any(|t| t.contains("Download speech recognition model?")), "{:?}", r.texts());
+    let confirm = r.elements.iter().position(|e| e.get("key").and_then(|k| k.as_str()) == Some("confirm-layer")).unwrap();
+    let form = r.elements.iter().position(|e| e.get("key").and_then(|k| k.as_str()) == Some("ticket-new-layer")).unwrap();
+    assert!(confirm > form, "the consent layer is above the ticket form layer");
 }
 
 #[test]

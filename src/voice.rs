@@ -1058,7 +1058,7 @@ fn complete_capture(s: &mut crate::app::State, ticket: CaptureTicket, capture: i
     s.voice.dictation = DictationPhase::Idle;
     match capture() {
         Ok(rec) => {
-            let at = s.draft.anchor.min(s.draft.focus);
+            let at = crate::compose::dictation_anchor(s);
             crate::compose::dictation_started(s, at);
             s.voice.recording = Some(rec);
         }

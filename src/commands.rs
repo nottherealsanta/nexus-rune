@@ -236,7 +236,7 @@ pub fn availability(s: &State, c: &Cmd) -> Result<(), String> {
     if matches!(s.conn, crate::model::Conn::Incompatible { .. }) {
         return Err("Incompatible Core: no requests are sent until it changes.".into());
     }
-    if s.is_phone() && crate::phone::desktop_only(&c.id) { return Err(crate::phone::UNAVAILABLE.into()); }
+    if s.is_phone() && crate::phone::desktop_only(&c.id) && !(c.id == "voice.dictate" && s.ticket_new.open) { return Err(crate::phone::UNAVAILABLE.into()); }
     if c.id == "attention.open" && !s.model.has_attention { return Err("Needs a newer Core.".into()); }
     if subject(s).and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.kind == "chat")
         && matches!(c.id.as_str(),
@@ -723,7 +723,7 @@ pub fn run(s: &mut State, id: &str, tx: &mut Tx) {
         "voice.dictate" => {
             let starting = s.voice.recording.is_none() && s.voice.dictation == crate::voice::DictationPhase::Idle && !s.voice.busy;
             app::dictate(s);
-            if starting { tx.focus("composer", true); }
+            if starting { tx.focus(crate::compose::current_dictation_focus(s), true); }
         }
         "voice.download_stt" => crate::voice::ask_download(s, "stt"),
         "voice.remove_stt" => crate::voice::ask_remove(s, "stt"),

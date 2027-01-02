@@ -184,7 +184,7 @@ fn ticket_row(s: &State, v: &Value, needs: bool, all: bool, t: &Tokens, _w: f32)
     let mut line = row().w_full().gap(8.0).center_y()
         .child(text(title.to_owned()).font(style::title(400.0)).color(if done { t.secondary } else { t.text }).truncate().grow(1.0).shrink().min_w(0.0))
         .child(side);
-    if busy { line = line.child(parts::matrix(t.info, id, t.canvas.r > 0.5, !crate::phone_ui::reduced(s))); }
+    if busy { line = line.child(parts::matrix(board::work_color(s, v, t), id, t.canvas.r > 0.5, !crate::phone_ui::reduced(s))); }
     let (place, agents) = if status == "in_progress" { (board::place(v), board::subagents(s, v)) } else { (None, None) };
     let second = (place.is_some() || agents.is_some()).then(|| {
         let mut second = row().w_full().gap(5.0).center_y();
@@ -703,7 +703,7 @@ fn ticket_menu(s: &State, t: &Tokens, dark: bool, bottom: f32, layer: &mut Vec<E
     }
 }
 
-fn ticket_new_sheet(s: &State, _k: &Kit, t: &Tokens, dark: bool, bottom: f32, h: f32, layer: &mut Vec<El>) {
+fn ticket_new_sheet(s: &State, k: &Kit, t: &Tokens, dark: bool, bottom: f32, h: f32, layer: &mut Vec<El>) {
     if !s.ticket_new.open { return; }
     let busy = s.ticket_new.busy;
     let fallback = ticket_new::goal_title(s);
@@ -712,13 +712,17 @@ fn ticket_new_sheet(s: &State, _k: &Kit, t: &Tokens, dark: bool, bottom: f32, h:
     let title_input = rune::text_input(&s.ticket_new.title, style::heading()).label("Title")
         .color(t.text).caret_color(t.text).placeholder(placeholder, t.muted).max_len(120)
         .on_edit(|s: &mut State| &mut s.ticket_new.title)
+        .on_key_preview(|s: &mut State, ev: &rune::KeyEvent, _| ticket_new::key(s, ev))
         .key("ticket-new-title").w_full().h(TARGET);
     let mut field_kit = composer_kit(dark).clone();
     field_kit.metrics.text_area = Some(rune_kit::TextAreaMetrics { style: style::body(400.0), padding: 0.0 });
-    let goal = TextArea::new(&s.ticket_new.goal).plain().label("What should be done?")
-        .placeholder("What should be done?")
+    let goal_display = crate::compose::ticket_goal_display(s);
+    let goal_placeholder = if crate::compose::ticket_goal_listening(s) { "Listening…" } else { "What should be done?" };
+    let goal = TextArea::new(&goal_display).plain().label("What should be done?")
+        .placeholder(goal_placeholder)
         .auto_grow(4, 8).return_inserts_newline(true)
         .on_edit(|s: &mut State| &mut s.ticket_new.goal)
+        .on_key_preview(|s: &mut State, ev: &rune::KeyEvent, _| ticket_new::key(s, ev))
         .build(&field_kit).key("ticket-new-goal").w_full();
     let project = s.ticket_new.project.as_ref()
         .and_then(|id| s.model.projects.get(id)).map(|p| p.name.clone()).unwrap_or_else(|| "No project".into());
@@ -750,6 +754,7 @@ fn ticket_new_sheet(s: &State, _k: &Kit, t: &Tokens, dark: bool, bottom: f32, h:
         .grow(1.0).flex_basis(0.0), !enabled)
         .on_press(move |s: &mut State, _: &mut Tx| ticket_new::submit(s, start));
     let buttons = row().key("ticket-new-buttons").w_full().pl(EDGE).pr(RIGHT).pt(8.0).pb(4.0).gap(10.0)
+        .child(crate::ui::dictation_mic_button(s, t, k, "ticket-new-mic", "Dictate the ticket", TARGET, 20.0, busy))
         .child(answer("ticket-new-create", "Create", !has_project, false))
         .children(has_project.then(|| answer("ticket-new-create-start", "Create and start", true, true)));
     let form = col().w_full().max_h((h * 0.78).clamp(240.0, 620.0)).scroll(ScrollSpec::default()).child(body).child(buttons);

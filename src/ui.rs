@@ -386,8 +386,9 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::markdown_links::menu_view(s, t, (w, h), &mut layer);
     crate::editor::tabs::menu_view(s, t, (w, h), &mut layer);
     crate::panes::file_menu_view(s, t, (w, h), &mut layer);
-    crate::commands::dialogs(s, k, t, &mut layer);
     crate::ticket_new::dialog(s, k, t, &mut layer);
+    // After New ticket: dictating there can ask to download the speech model.
+    crate::commands::dialogs(s, k, t, &mut layer);
     crate::panes::file_dialogs(s, k, t, &mut layer);
     crate::compare::dialog(s, k, t, &mut layer);
     crate::git_actions::dialogs(s, k, t, &mut layer);
@@ -3956,6 +3957,31 @@ fn composer(s: &State, id: Option<&str>, t: &Tokens, dark: bool) -> El {
 const ACTION: f32 = 32.0;
 const ACTION_ICON: f32 = 18.0;
 
+/// The composer's and New ticket form's microphone button, with the same look and states.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dictation_mic_button(s: &State, t: &Tokens, k: &Kit, key: &str, idle_label: &str, size: f32, icon_size: f32, disabled: bool) -> El {
+    let recording = s.voice.recording.is_some() || crate::compose::dictation_listening(s);
+    let requesting = matches!(s.voice.dictation, crate::voice::DictationPhase::Checking | crate::voice::DictationPhase::Requesting);
+    let (mic_label, mic_color) = if recording {
+        ("Stop dictation and insert", t.accent)
+    } else if requesting {
+        ("Requesting microphone access…", t.secondary)
+    } else {
+        (idle_label, t.secondary)
+    };
+    let mic_child = if crate::compose::dictation_mic_spinner(s) {
+        Spinner::new().size(icon_size).color(mic_color).build(k).key("mic-spinner")
+    } else {
+        glyph(&ic::MIC, icon_size, mic_color).key("mic-glyph")
+    };
+    let button = keyed(el().key(key.to_owned()).size(size, size).radius(m::RADIUS_CONTROL).center().role("button").label(mic_label)
+        .fill(if recording { t.live } else { rune::Color::TRANSPARENT }).hover_fill(if recording { t.live } else { t.hover })
+        .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
+        .child(mic_child)
+        .on_press(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }), s.is_phone());
+    if disabled { button.disabled(true).opacity(0.45) } else { button }
+}
+
 fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Option<(&Kit, &mut Vec<El>)>) -> El {
     let m = &s.model;
     let ses = id.and_then(|id| m.sessions.get(id));
@@ -4085,26 +4111,8 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         usage_meter = Some(keyed(meter, s.is_phone()));
     }
     // Dictation: press to record, press again to stop and insert the transcript.
-    let recording = s.voice.recording.is_some() || crate::compose::dictation_listening(s);
-    let requesting = matches!(s.voice.dictation, crate::voice::DictationPhase::Checking | crate::voice::DictationPhase::Requesting);
-    let (mic_label, mic_color) = if recording {
-        ("Stop dictation and insert", t.accent)
-    } else if requesting {
-        ("Requesting microphone access…", t.secondary)
-    } else {
-        ("Dictate into composer", t.secondary)
-    };
-    let mic_child = if crate::compose::dictation_mic_spinner(s) {
-        Spinner::new().size(ACTION_ICON).color(mic_color).build(composer_kit(dark)).key("mic-spinner")
-    } else {
-        glyph(&ic::MIC, ACTION_ICON, mic_color).key("mic-glyph")
-    };
-    // Mic, Send and Stop are one size and weight, and have a fill only while they have something to do.
-    controls = controls.child(keyed(el().key("mic").size(ACTION, ACTION).radius(m::RADIUS_CONTROL).center().role("button").label(mic_label)
-        .fill(if recording { t.live } else { rune::Color::TRANSPARENT }).hover_fill(if recording { t.live } else { t.hover })
-        .press_scale(0.97).press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-        .child(mic_child)
-        .on_press(|s: &mut State, tx: &mut Tx| { crate::commands::run(s, "voice.dictate", tx); }), s.is_phone()));
+    let mic_kit = composer_kit(dark);
+    controls = controls.child(dictation_mic_button(s, t, &mic_kit, "mic", "Dictate into composer", ACTION, ACTION_ICON, false));
     let quiet = rune::Color::TRANSPARENT;
     let strong = t.live;
     let send = if question_action {

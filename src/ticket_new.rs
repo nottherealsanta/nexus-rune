@@ -61,16 +61,31 @@ pub(crate) fn has_draft(s: &State) -> bool {
 }
 
 pub(crate) fn goal_title(s: &State) -> String {
-    s.ticket_new
-        .goal
-        .text
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .chars()
-        .take(TITLE_MAX)
-        .collect()
+    let line = s.ticket_new.goal.text.lines().map(str::trim)
+        .find(|line| !line.is_empty() && *line != crate::compose::VOICE_NOTE)
+        .unwrap_or("");
+    let sentence = first_sentence(line);
+    if sentence.chars().count() <= 80 {
+        return sentence;
+    }
+    let head: String = sentence.chars().take(80).collect();
+    match head.rfind(char::is_whitespace) {
+        Some(at) if at > 0 => head[..at].trim_end().to_owned(),
+        _ => head.trim_end().to_owned(),
+    }
+}
+
+fn first_sentence(line: &str) -> String {
+    let mut chars = line.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if matches!(c, '.' | '?' | '!') {
+            let next = chars.peek().map(|&(_, c)| c);
+            if next.is_none() || next == Some(' ') {
+                return if c == '.' { line[..at].trim_end().to_owned() } else { line[..at + c.len_utf8()].to_owned() };
+            }
+        }
+    }
+    line.to_owned()
 }
 
 /// The title sent and shown as the placeholder fallback when the title field is empty.
@@ -83,13 +98,16 @@ pub(crate) fn title(s: &State) -> String {
 }
 
 pub(crate) fn can_create(s: &State) -> bool {
-    !s.ticket_new.busy && !title(s).is_empty()
+    !s.ticket_new.busy && (!title(s).is_empty() || crate::compose::dictating_into_ticket(s))
 }
 
 /// Open the form. A fresh dialog defaults the project to the selected project; a kept draft keeps
 /// its own project and worktree choice. The form state and its requests do not depend on the
 /// desktop dialog, so a phone sheet can drive the same functions.
 pub fn open(s: &mut State, tx: &mut Tx) {
+    if !s.ticket_new.open {
+        crate::compose::leave_dictation(s);
+    }
     if !s.ticket_new.busy && !has_draft(s) {
         s.ticket_new.project = if s.general { None } else { s.project.clone() };
         s.ticket_new.worktree = false;
@@ -106,7 +124,8 @@ pub fn close(s: &mut State) {
     if s.ticket_new.busy {
         return;
     }
-    if !has_draft(s) {
+    let dictating = crate::compose::leave_dictation(s);
+    if !has_draft(s) && !dictating {
         s.ticket_new.title = TextEdit::new("");
         s.ticket_new.goal = TextEdit::new("");
         s.ticket_new.project = None;
@@ -123,8 +142,14 @@ pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
     if !s.ticket_new.open {
         return false;
     }
+    if ev.key == Key::Escape && crate::compose::cancel_dictation(s) {
+        return true;
+    }
+    if crate::compose::typing_starts_dictation(s, ev) {
+        crate::compose::stop_dictation_for_typing(s);
+    }
     if ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.shift && !ev.mods.alt {
-        if can_create(s) {
+        if can_create(s) || crate::compose::dictating_into_ticket(s) {
             submit(s, false);
         }
         return true;
@@ -193,8 +218,25 @@ fn start_ticket(s: &mut State, id: String) {
 /// **Create** (`start = false`) or **Create and start** (`start = true`). The ticket is posted once;
 /// if its start then fails the ticket stays created and the board says it was not started.
 pub fn submit(s: &mut State, start: bool) {
+    if s.ticket_new.busy {
+        return;
+    }
+    if crate::compose::dictating_into_ticket(s) {
+        if s.send_after_dictation.is_none() {
+            s.send_after_dictation = Some(if start { "ticket-start" } else { "ticket-create" }.into());
+        }
+        if s.voice.recording.is_some() {
+            crate::compose::stop_dictation(s);
+        }
+        s.model.bump();
+        return;
+    }
     if !can_create(s) {
         return;
+    }
+    // A microphone still being opened would record into the composer once the form is gone.
+    if s.voice.dictation != crate::voice::DictationPhase::Idle {
+        crate::voice::cancel_dictation(s);
     }
     let title = title(s);
     let goal = s.ticket_new.goal.text.trim().to_owned();
@@ -320,10 +362,12 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
         .h(32.0);
     let mut goal_kit = k.clone();
     goal_kit.metrics.text_area = Some(rune_kit::TextAreaMetrics { style: GOAL, padding: 0.0 });
-    let goal_input = TextArea::new(&s.ticket_new.goal)
+    let goal_display = crate::compose::ticket_goal_display(s);
+    let goal_placeholder = if crate::compose::ticket_goal_listening(s) { "Listening…" } else { "What should be done?" };
+    let goal_input = TextArea::new(&goal_display)
         .plain()
         .label("What should be done?")
-        .placeholder("What should be done?")
+        .placeholder(goal_placeholder)
         .auto_grow(5, 12)
         .return_inserts_newline(true)
         .on_edit(|s: &mut State| &mut s.ticket_new.goal)
@@ -345,6 +389,8 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     let has_project = s.ticket_new.project.is_some();
     let mut actions = vec![answer("ticket-new-create", "Create", !has_project, enabled, false, t)];
     if has_project { actions.push(answer("ticket-new-create-start", "Create and start", true, enabled, true, t)); }
+    let mic = crate::ui::dictation_mic_button(s, t, k, "ticket-new-mic", "Dictate the ticket", 32.0, 18.0, s.ticket_new.busy);
+    actions.insert(0, mic);
     let left = if has_project { worktree_checkbox(s, t) } else { el().grow(1.0) };
     let footer = crate::dialog_footer::with_left(left, actions);
 
@@ -383,17 +429,47 @@ mod tests {
     }
 
     #[test]
-    fn the_fallback_title_is_the_goals_first_line_cut_at_120() {
+    fn the_fallback_title_is_the_goals_first_sentence_cut_at_80() {
         let mut s = state();
         s.ticket_new.title = TextEdit::new("  ");
         s.ticket_new.goal = TextEdit::new("First line of the goal\nSecond line");
         assert_eq!(title(&s), "First line of the goal");
         let long = "x".repeat(200);
         s.ticket_new.goal = TextEdit::new(format!("{long}\nsecond"));
-        assert_eq!(title(&s).chars().count(), 120);
+        assert_eq!(title(&s).chars().count(), 80);
         assert!(can_create(&s));
         s.ticket_new.goal = TextEdit::new("   ");
         assert!(!can_create(&s));
+    }
+
+    #[test]
+    fn the_fallback_title_ignores_the_voice_note_and_takes_the_first_sentence() {
+        let mut s = state();
+        s.ticket_new.goal = TextEdit::new("[ transcribed voice ]\nFix the search. Then make it fast");
+        assert_eq!(title(&s), "Fix the search");
+        s.ticket_new.goal = TextEdit::new("What should? More text.\nNext line");
+        assert_eq!(title(&s), "What should?");
+        s.ticket_new.goal = TextEdit::new("Do it! More");
+        assert_eq!(title(&s), "Do it!");
+        let spoken = format!("{} and more words after the limit", vec!["word"; 20].join(" "));
+        s.ticket_new.goal = TextEdit::new(&spoken);
+        let fallback = title(&s);
+        assert!(fallback.chars().count() <= 80);
+        assert!(fallback.split_whitespace().all(|w| w == "word"), "{fallback:?}");
+        assert_eq!(fallback.split_whitespace().count(), 16);
+    }
+
+    #[test]
+    fn creating_while_the_microphone_opens_cancels_it_and_none_opens_while_posting() {
+        let mut s = state();
+        s.ticket_new.open = true;
+        s.ticket_new.goal = TextEdit::new("Typed");
+        s.voice.dictation = crate::voice::DictationPhase::Requesting;
+        submit(&mut s, false);
+        assert!(s.ticket_new.busy);
+        assert_eq!(s.voice.dictation, crate::voice::DictationPhase::Idle);
+        crate::app::dictate(&mut s);
+        assert_eq!(s.voice.dictation, crate::voice::DictationPhase::Idle, "the shortcut waits for the post");
     }
 
     #[test]

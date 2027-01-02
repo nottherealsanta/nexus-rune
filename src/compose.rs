@@ -17,12 +17,21 @@ use crate::ui::{BASE, META, MONO};
 /// A paste of at least this many characters becomes a `[Pasted ~N tokens]` marker, as in the TUI and NSH.
 const COLLAPSE_CHARS: usize = 500;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
-const VOICE_NOTE: &str = "[ transcribed voice ]";
+pub(crate) const VOICE_NOTE: &str = "[ transcribed voice ]";
+
+/// Where a dictation's words land: the composer, or the New ticket goal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DictationTarget {
+    #[default]
+    Composer,
+    TicketGoal,
+}
 
 /// Presentation state only: the canonical draft is never changed by a preview.
 #[derive(Default)]
 pub struct DictationFx {
     listening: bool,
+    target: DictationTarget,
     /// The cursor where recording began; the final transcript lands there and previews show there.
     anchor: Option<usize>,
     /// The draft the anchor was last mapped against, so edits during capture keep it true.
@@ -80,6 +89,7 @@ enum Owner {
     Question { id: String, session: String, page: usize },
     Session(String),
     NewSession(String),
+    TicketNew,
 }
 
 /// The composer dictation started in is being left: stop the microphone, leave what was heard with
@@ -90,12 +100,13 @@ pub(crate) fn leave_dictation(s: &mut State) -> bool {
     let fx = &s.dictation_fx;
     let (generation, anchor, base) = (fx.generation, fx.anchor.unwrap_or(usize::MAX), fx.draft.clone());
     let preview = fx.preview.clone().unwrap_or_default();
-    let question = s.asks.dictation_question.take().and_then(|id| s.model.questions.get(&id).cloned());
-    let owner = match (&question, s.model.selected()) {
+    let ticket = fx.target == DictationTarget::TicketGoal;
+    let question = if ticket { None } else { s.asks.dictation_question.take().and_then(|id| s.model.questions.get(&id).cloned()) };
+    let owner = if ticket { Owner::TicketNew } else { match (&question, s.model.selected()) {
         (Some(q), _) => Owner::Question { id: q.id.clone(), session: q.session_id.clone(), page: crate::ask::page_of(s, q).min(q.items.len().saturating_sub(1)) },
         (None, Some(id)) => Owner::Session(id.to_owned()),
         (None, None) => Owner::NewSession(crate::layout_store::scope(s)),
-    };
+    }};
     let mut away = Away { generation, owner, anchor, base, inserted: String::new(), preview: preview.clone(), seconds: 0.0, note: false, wav: None };
     // The review page's composer adds to the last answer: move it there first.
     if let Some(q) = question.as_ref().filter(|q| crate::ask::is_review(s, q)) {
@@ -142,6 +153,7 @@ fn deliver(s: &mut State, away: &mut Away, words: &str) {
             saved.text = edit.text.clone();
             return;
         }
+        Owner::TicketNew => &mut s.ticket_new.goal,
     };
     splice(edit, away, words);
 }
@@ -203,6 +215,10 @@ pub fn poll_dictation_fx(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
     // Every end of a queued-input edit (save, cancel, dispatch, session switch) is seen here.
     release_held(s);
     #[cfg(debug_assertions)]
+    if fixture_listening(&s.dictation_fx) && s.ticket_new.open {
+        s.dictation_fx.target = DictationTarget::TicketGoal;
+    }
+    #[cfg(debug_assertions)]
     if s.dictation_fx.fixture_images > 0 && s.model.view.is_some() {
         let png = include_bytes!("../assets/fixtures/clipboard.png");
         for _ in 0..std::mem::take(&mut s.dictation_fx.fixture_images) {
@@ -211,11 +227,24 @@ pub fn poll_dictation_fx(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
         if std::env::var_os("NEXUS_RUNE_IMAGES_EMPTY_DRAFT_TEST").is_some() { s.draft = TextEdit::new(""); }
     }
     #[cfg(debug_assertions)]
-    if s.dictation_fx.fixture_text_pending && (s.model.view.is_some() || s.dictation_fx.fixture_at > 0.0)
+    let ticket_text = std::env::var("NEXUS_RUNE_DICTATION_DISPLAY_TEST").as_deref() == Ok("ticket-text");
+    #[cfg(debug_assertions)]
+    if s.dictation_fx.fixture_text_pending
+        && ((ticket_text && s.ticket_new.open)
+            || (!ticket_text && (s.model.view.is_some() || s.dictation_fx.fixture_at > 0.0 || s.ticket_new.open)))
         && _now >= s.dictation_fx.fixture_at
     {
         s.dictation_fx.fixture_text_pending = false;
-        if std::env::var("NEXUS_RUNE_DICTATION_DISPLAY_TEST").as_deref() == Ok("voice-note") {
+        if s.dictation_fx.target == DictationTarget::TicketGoal {
+            if std::env::var("NEXUS_RUNE_DICTATION_DISPLAY_TEST").as_deref() == Ok("voice-note") {
+                s.ticket_new.goal.replace_text(format!("{VOICE_NOTE}\nhello from dictation"));
+                s.dictation_fx.fixture_listening = false;
+            } else {
+                s.dictation_fx.anchor = Some(s.ticket_new.goal.text.len());
+                s.dictation_fx.draft.clone_from(&s.ticket_new.goal.text);
+                s.dictation_fx.preview = Some("hello from dictation".into());
+            }
+        } else if std::env::var("NEXUS_RUNE_DICTATION_DISPLAY_TEST").as_deref() == Ok("voice-note") {
             s.draft.replace_text(&format!("{VOICE_NOTE}\nhello from dictation"));
             s.dictation_fx.fixture_listening = false;
         } else {
@@ -225,17 +254,23 @@ pub fn poll_dictation_fx(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
         _tx.instant();
     }
     // A preview is drawn at the recording-start cursor: follow that offset while the draft is edited.
-    if let Some(anchor) = s.dictation_fx.anchor
-        && s.dictation_fx.draft != s.draft.text
-    {
-        s.dictation_fx.anchor = Some(map_anchor(anchor, &s.dictation_fx.draft, &s.draft.text));
-        s.dictation_fx.draft.clone_from(&s.draft.text);
+    if let Some(anchor) = s.dictation_fx.anchor {
+        let target = s.dictation_fx.target;
+        let text = match target {
+            DictationTarget::Composer => &s.draft.text,
+            DictationTarget::TicketGoal => &s.ticket_new.goal.text,
+        };
+        if s.dictation_fx.draft != *text {
+            let text = text.clone();
+            s.dictation_fx.anchor = Some(map_anchor(anchor, &s.dictation_fx.draft, &text));
+            s.dictation_fx.draft = text;
+        }
     }
     let capped = stop_dictation_at_limit(s, crate::voice::MAX_SECONDS);
     let recording = s.voice.recording.is_some() || cfg!(debug_assertions) && fixture_listening(&s.dictation_fx);
     let changed = recording != s.dictation_fx.listening;
     s.dictation_fx.listening = recording;
-    if changed && recording { _tx.focus("composer", true); }
+    if changed && recording { _tx.focus(target_focus_key(s.dictation_fx.target), true); }
     if recording { request_preview(s); }
     let pending = matches!(s.voice.dictation, crate::voice::DictationPhase::Checking | crate::voice::DictationPhase::Requesting);
     let mut spinner_changed = false;
@@ -274,6 +309,7 @@ pub fn dictation_test_fixture(s: &mut State) {
     match std::env::var("NEXUS_RUNE_DICTATION_DISPLAY_TEST").as_deref() {
         Ok("listening") => s.dictation_fx.fixture_listening = true,
         Ok("text") => { s.dictation_fx.fixture_listening = true; s.dictation_fx.fixture_text_pending = true; },
+        Ok("ticket-text") => { s.dictation_fx.fixture_listening = true; s.dictation_fx.fixture_text_pending = true; },
         Ok("voice-note") => { s.dictation_fx.fixture_listening = true; s.dictation_fx.fixture_text_pending = true; s.dictation_fx.fixture_at = crate::fmt::now() + 2.0; },
         Ok("checking") => s.voice.dictation = crate::voice::DictationPhase::Checking,
         Ok("requesting") => s.voice.dictation = crate::voice::DictationPhase::Requesting,
@@ -327,15 +363,51 @@ pub(crate) fn apply_test_final_of(s: &mut State, generation: u64, r: Result<&str
 
 /// Recording began at `anchor`: previews and the final transcript land there.
 pub fn dictation_started(s: &mut State, anchor: usize) {
-    s.asks.dictation_question = commands::current_question(s).map(|q| q.id);
+    let target = if s.ticket_new.open { DictationTarget::TicketGoal } else { DictationTarget::Composer };
+    s.asks.dictation_question = if target == DictationTarget::Composer {
+        commands::current_question(s).map(|q| q.id)
+    } else {
+        None
+    };
+    let (base, anchor) = match target {
+        DictationTarget::Composer => (s.draft.text.clone(), anchor.min(s.draft.text.len())),
+        DictationTarget::TicketGoal => (s.ticket_new.goal.text.clone(), anchor.min(s.ticket_new.goal.text.len())),
+    };
     let fx = &mut s.dictation_fx;
     fx.generation = fx.generation.wrapping_add(1);
-    fx.anchor = Some(anchor.min(s.draft.text.len()));
-    fx.draft.clone_from(&s.draft.text);
+    fx.target = target;
+    fx.anchor = Some(anchor);
+    fx.draft = base;
     fx.preview = None;
     fx.pacer = PreviewPacer::default();
     fx.pending_final = None;
     fx.final_seconds = 0.0;
+}
+
+/// Where the microphone starts recording: the ticket goal's caret while the form is open, else the composer's.
+pub(crate) fn dictation_anchor(s: &State) -> usize {
+    if s.ticket_new.open {
+        s.ticket_new.goal.anchor.min(s.ticket_new.goal.focus)
+    } else {
+        s.draft.anchor.min(s.draft.focus)
+    }
+}
+
+fn target_focus_key(target: DictationTarget) -> &'static str {
+    match target {
+        DictationTarget::Composer => "composer",
+        DictationTarget::TicketGoal => "ticket-new-goal",
+    }
+}
+
+/// The focus key dictation starts in: the ticket goal while the form is open, else the composer.
+pub(crate) fn current_dictation_focus(s: &State) -> &'static str {
+    if s.ticket_new.open { "ticket-new-goal" } else { "composer" }
+}
+
+/// Whether a dictation is recording or transcribing into the ticket goal.
+pub fn dictating_into_ticket(s: &State) -> bool {
+    s.dictation_fx.target == DictationTarget::TicketGoal && (dictation_pending(s) || s.dictation_fx.listening)
 }
 
 /// The microphone stopped: send the final WAV once any partial request has finished.
@@ -434,6 +506,7 @@ fn apply_final(s: &mut State, generation: u64, r: Result<Value, String>, tx: &mu
     }
     if s.dictation_fx.generation != generation { return; }
     s.voice.busy = false;
+    let target = s.dictation_fx.target;
     let orphaned_question = s.asks.dictation_question.as_ref()
         .is_some_and(|id| !s.model.questions.contains_key(id));
     let mut finished = false;
@@ -447,11 +520,16 @@ fn apply_final(s: &mut State, generation: u64, r: Result<Value, String>, tx: &mu
         Ok(v) => {
             if let Some(t) = v.get("text").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
                 insert_transcript(s, t);
-                if s.dictation_fx.final_seconds >= 10.0 && !s.draft.text.contains(VOICE_NOTE) {
-                    let caret = s.draft.focus;
-                    s.draft.set_selection(0, 0);
-                    s.draft.insert(&format!("{VOICE_NOTE}\n"));
-                    s.draft.set_caret(caret + VOICE_NOTE.len() + 1);
+                let seconds = s.dictation_fx.final_seconds;
+                let edit = match target {
+                    DictationTarget::Composer => &mut s.draft,
+                    DictationTarget::TicketGoal => &mut s.ticket_new.goal,
+                };
+                if seconds >= 10.0 && !edit.text.contains(VOICE_NOTE) {
+                    let caret = edit.focus;
+                    edit.set_selection(0, 0);
+                    edit.insert(&format!("{VOICE_NOTE}\n"));
+                    edit.set_caret(caret + VOICE_NOTE.len() + 1);
                 }
                 finished = true;
             }
@@ -461,30 +539,36 @@ fn apply_final(s: &mut State, generation: u64, r: Result<Value, String>, tx: &mu
     s.dictation_fx.reset();
     // A send pressed during the recording waits for this transcript, then goes.
     let pending = s.send_after_dictation.take();
-    if finished {
-        if let Some(mode) = pending {
-            if mode == "question-submit" {
-                let qid = s.asks.dictation_question.take()
-                    .or_else(|| commands::current_question(s).map(|q| q.id));
-                if let Some(qid) = qid { crate::ask::submit(s, &qid, tx); }
-            } else {
-                send(s, &mode, tx);
-            }
+    if finished && let Some(mode) = pending {
+        if target == DictationTarget::TicketGoal {
+            crate::ticket_new::submit(s, mode == "ticket-start");
+        } else if mode == "question-submit" {
+            let qid = s.asks.dictation_question.take()
+                .or_else(|| commands::current_question(s).map(|q| q.id));
+            if let Some(qid) = qid { crate::ask::submit(s, &qid, tx); }
+        } else {
+            send(s, &mode, tx);
         }
     }
     s.model.bump();
-    tx.focus("composer", true);
+    tx.focus(target_focus_key(target), true);
     tx.instant();
 }
 
 fn insert_transcript(s: &mut State, text: &str) {
-    let at = s.dictation_fx.anchor.unwrap_or(s.draft.text.len());
-    s.draft.set_selection(at, at);
-    let at = s.draft.focus;
-    let prefix = s.draft.text[..at].chars().next_back().is_some_and(|c| !c.is_whitespace());
-    let suffix = s.draft.text[at..].chars().next().is_some_and(|c| !c.is_whitespace());
+    let target = s.dictation_fx.target;
+    let anchor = s.dictation_fx.anchor;
+    let edit = match target {
+        DictationTarget::Composer => &mut s.draft,
+        DictationTarget::TicketGoal => &mut s.ticket_new.goal,
+    };
+    let at = anchor.unwrap_or(edit.text.len());
+    edit.set_selection(at, at);
+    let at = edit.focus;
+    let prefix = edit.text[..at].chars().next_back().is_some_and(|c| !c.is_whitespace());
+    let suffix = edit.text[at..].chars().next().is_some_and(|c| !c.is_whitespace());
     let addition = format!("{}{}{}", if prefix { " " } else { "" }, text, if suffix { " " } else { "" });
-    s.draft.insert(&addition);
+    edit.insert(&addition);
 }
 
 /// Map `anchor` through the edit from `before` to `edited`; an insertion at the anchor stays before it.
@@ -513,7 +597,14 @@ fn map_anchor(anchor: usize, before: &str, edited: &str) -> usize {
 
 /// The draft as drawn: a partial transcript sits transiently at the recording-start cursor.
 pub fn dictation_display(s: &State) -> TextEdit {
-    display_dictation(&s.draft, s.dictation_fx.preview.as_deref(), s.dictation_fx.anchor)
+    let preview = (s.dictation_fx.target == DictationTarget::Composer).then_some(s.dictation_fx.preview.as_deref()).flatten();
+    display_dictation(&s.draft, preview, s.dictation_fx.anchor)
+}
+
+/// The ticket goal as drawn, with the live preview when dictation targets the form.
+pub fn ticket_goal_display(s: &State) -> TextEdit {
+    let preview = (s.dictation_fx.target == DictationTarget::TicketGoal).then_some(s.dictation_fx.preview.as_deref()).flatten();
+    display_dictation(&s.ticket_new.goal, preview, s.dictation_fx.anchor)
 }
 
 fn display_dictation(draft: &TextEdit, preview: Option<&str>, anchor: Option<usize>) -> TextEdit {
@@ -545,9 +636,17 @@ pub fn dictation_status(s: &State, t: &Tokens) -> Option<El> {
 /// Static placeholder while listening before the first preview arrives.
 pub fn dictation_field(s: &State, t: &Tokens) -> Option<El> {
     let fx = &s.dictation_fx;
-    if !s.draft.text.is_empty() || !show_dictation_field(fx.listening, s.voice.busy, fx.preview.as_deref()) { return None; }
+    if fx.target != DictationTarget::Composer || !s.draft.text.is_empty()
+        || !show_dictation_field(fx.listening, s.voice.busy, fx.preview.as_deref()) { return None; }
     Some(text("Listening…").font(crate::ui::COMPOSER_TEXT).color(t.muted).key("dictation-field")
         .pin(Some(0.0), Some(0.0), Some(12.0), None))
+}
+
+/// Whether the New ticket goal's placeholder should say "Listening…" before the first preview arrives.
+pub fn ticket_goal_listening(s: &State) -> bool {
+    let fx = &s.dictation_fx;
+    fx.target == DictationTarget::TicketGoal && s.ticket_new.goal.text.is_empty()
+        && show_dictation_field(fx.listening, s.voice.busy, fx.preview.as_deref())
 }
 
 fn show_dictation_field(listening: bool, finalizing: bool, preview: Option<&str>) -> bool {
@@ -566,7 +665,7 @@ pub fn stop_dictation(s: &mut State) {
 
 /// Typing takes over: a partial transcript is committed where it was shown, then the capture is
 /// cancelled so a late final cannot duplicate it. Without a preview the final transcript is kept.
-fn stop_dictation_for_typing(s: &mut State) {
+pub(crate) fn stop_dictation_for_typing(s: &mut State) {
     let preview = s.dictation_fx.preview.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
     if let Some(text) = preview {
         insert_transcript(s, &text);
@@ -578,7 +677,7 @@ fn stop_dictation_for_typing(s: &mut State) {
 }
 
 /// A keystroke that edits the draft, so dictation gives way to typing.
-fn typing_starts_dictation(s: &State, ev: &KeyEvent) -> bool {
+pub(crate) fn typing_starts_dictation(s: &State, ev: &KeyEvent) -> bool {
     if s.voice.recording.is_none() && !s.dictation_fx.listening { return false; }
     if matches!(ev.key, Key::Escape | Key::Enter | Key::Modifier { .. }) { return false; }
     if commands::chord_matches(commands::LEADER_PREFIX, ev)
@@ -2663,6 +2762,145 @@ mod tests {
         assert_eq!(s.draft.text, "typed spoken");
         assert!(!s.voice.busy);
         assert_nothing_drawn(&s, "pending final cancelled");
+    }
+
+    #[test]
+    fn ticket_goal_dictation_lands_partial_then_final_once_and_leaves_the_composer_alone() {
+        let (mut s, mut tx) = dictation_state();
+        s.draft = TextEdit::new("composer stays");
+        s.ticket_new.open = true;
+        s.ticket_new.goal = TextEdit::new("existing ");
+        let at = s.ticket_new.goal.text.len();
+        dictation_started(&mut s, at);
+        assert_eq!(s.dictation_fx.target, DictationTarget::TicketGoal);
+        apply_test_partial(&mut s, "hello");
+        assert_eq!(ticket_goal_display(&s).text, "existing hello");
+        assert_eq!(s.ticket_new.goal.text, "existing ", "a preview never enters the goal");
+        assert_eq!(dictation_display(&s).text, "composer stays", "the composer draws no preview");
+        assert_eq!(s.draft.text, "composer stays");
+        s.voice.busy = true;
+        apply_test_final(&mut s, "hello world", &mut tx);
+        assert_eq!(s.ticket_new.goal.text, "existing hello world", "the final lands once");
+        assert_eq!(s.draft.text, "composer stays", "the composer draft is untouched");
+        assert!(s.dictation_fx.preview.is_none());
+    }
+
+    #[test]
+    fn composer_dictation_still_targets_the_composer_when_the_form_is_closed() {
+        let (mut s, mut tx) = dictation_state();
+        s.draft = TextEdit::new("composer ");
+        s.ticket_new.goal = TextEdit::new("ticket stays");
+        let at = s.draft.text.len();
+        dictation_started(&mut s, at);
+        assert_eq!(s.dictation_fx.target, DictationTarget::Composer);
+        apply_test_partial(&mut s, "hello");
+        assert_eq!(dictation_display(&s).text, "composer hello");
+        assert_eq!(ticket_goal_display(&s).text, "ticket stays");
+        s.voice.busy = true;
+        apply_test_final(&mut s, "hello world", &mut tx);
+        assert_eq!(s.draft.text, "composer hello world");
+        assert_eq!(s.ticket_new.goal.text, "ticket stays");
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+    #[test]
+    fn submit_during_ticket_recording_waits_for_the_final_and_submits_once() {
+        let (mut s, mut tx) = dictation_state();
+        s.ticket_new.open = true;
+        dictation_started(&mut s, 0);
+        s.voice.recording = Some(crate::voice::Recorder::test_capture(&[0.5; 4_000], 16_000));
+        let generation = test_generation(&s);
+        assert!(crate::ticket_new::can_create(&s), "the buttons are usable while only dictation is in the form");
+        crate::ticket_new::submit(&mut s, true);
+        assert!(crate::ticket_new::can_create(&s), "the buttons stay usable while transcribing");
+        crate::ticket_new::submit(&mut s, false);
+        assert!(!s.ticket_new.busy, "nothing is posted while recording");
+        assert_eq!(s.send_after_dictation.as_deref(), Some("ticket-start"), "the first start choice wins");
+        assert!(s.ticket_new.open);
+        apply_test_final_of(&mut s, generation, Ok("spoken words"), &mut tx);
+        assert_eq!(s.ticket_new.goal.text, "spoken words");
+        assert_eq!(s.send_after_dictation, None);
+        assert!(s.ticket_new.busy, "the create was submitted once after the final transcript");
+        apply_test_final_of(&mut s, generation, Ok("duplicate"), &mut tx);
+        assert_eq!(s.ticket_new.goal.text, "spoken words", "a late duplicate final is ignored");
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+    #[test]
+    fn a_failed_ticket_transcription_does_not_submit_and_keeps_the_form_open() {
+        let (mut s, mut tx) = dictation_state();
+        s.ticket_new.open = true;
+        s.ticket_new.goal = TextEdit::new("typed goal");
+        let at = s.ticket_new.goal.text.len();
+        dictation_started(&mut s, at);
+        s.voice.recording = Some(crate::voice::Recorder::test_capture(&[0.5; 4_000], 16_000));
+        let generation = test_generation(&s);
+        crate::ticket_new::submit(&mut s, false);
+        apply_test_final_of(&mut s, generation, Err("boom"), &mut tx);
+        assert_eq!(s.notice.as_deref(), Some("Transcription failed: boom"));
+        assert!(!s.ticket_new.busy, "no ticket was posted");
+        assert!(s.ticket_new.open, "the form stays open");
+        assert_eq!(s.ticket_new.goal.text, "typed goal");
+        assert_eq!(s.send_after_dictation, None);
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+    #[test]
+    fn closing_the_form_while_recording_keeps_the_words_in_the_ticket_draft() {
+        let (mut s, mut tx) = dictation_state();
+        s.draft = TextEdit::new("composer");
+        s.ticket_new.open = true;
+        s.ticket_new.project = Some("p1".into());
+        s.ticket_new.goal = TextEdit::new("goal ");
+        let at = s.ticket_new.goal.text.len();
+        dictation_started(&mut s, at);
+        s.voice.recording = Some(crate::voice::Recorder::test_capture(&[0.5; 4_000], 16_000));
+        apply_test_partial(&mut s, "so far");
+        let generation = test_generation(&s);
+        crate::ticket_new::close(&mut s);
+        assert!(!s.ticket_new.open);
+        assert!(s.voice.recording.is_none());
+        assert_eq!(s.ticket_new.goal.text, "goal so far");
+        assert_eq!(s.draft.text, "composer");
+        apply_test_final_of(&mut s, generation, Ok("all of it"), &mut tx);
+        assert_eq!(s.ticket_new.goal.text, "goal all of it");
+        assert_eq!(s.draft.text, "composer", "words never land in the composer");
+        assert_eq!(s.ticket_new.project.as_deref(), Some("p1"), "the kept draft keeps its project");
+    }
+
+    #[test]
+    fn escape_cancels_ticket_dictation_first_and_leaves_the_form_open() {
+        let (mut s, mut tx) = dictation_state();
+        s.ticket_new.open = true;
+        s.ticket_new.goal = TextEdit::new("typed");
+        let at = s.ticket_new.goal.text.len();
+        dictation_started(&mut s, at);
+        set_test_listening(&mut s, true);
+        set_test_preview(&mut s, at, "spoken");
+        let generation = test_generation(&s);
+        assert!(crate::app::on_key(&mut s, &KeyEvent { key: Key::Escape, mods: rune::Mods::default() }, &mut tx));
+        assert!(s.ticket_new.open, "the first Escape cancels dictation, not the form");
+        assert_eq!(s.ticket_new.goal.text, "typed");
+        assert_eq!(ticket_goal_display(&s).text, "typed");
+        assert!(!dictation_listening(&s));
+        apply_test_final_of(&mut s, generation, Ok("late"), &mut tx);
+        assert_eq!(s.ticket_new.goal.text, "typed");
+    }
+
+    #[test]
+    fn typing_in_the_ticket_form_commits_the_preview_to_the_goal() {
+        let (mut s, _) = dictation_state();
+        s.ticket_new.open = true;
+        s.ticket_new.goal = TextEdit::new("typed ");
+        let at = s.ticket_new.goal.text.len();
+        dictation_started(&mut s, at);
+        set_test_listening(&mut s, true);
+        set_test_preview(&mut s, at, "spoken");
+        let ev = KeyEvent { key: Key::Text("x".into()), mods: rune::Mods::default() };
+        assert!(!crate::ticket_new::key(&mut s, &ev));
+        assert_eq!(s.ticket_new.goal.text, "typed spoken");
+        assert!(!dictation_listening(&s));
+        assert_eq!(s.draft.text, "");
     }
 
     fn partial(text: &str) -> Value { json!({"text": text}) }
