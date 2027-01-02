@@ -154,7 +154,8 @@ fn sidebar_handle(s: &State, t: &Tokens, window_w: f32, left: bool) -> El {
         .label(label).help(format!("{label}. Drag to resize, double-click to reset, arrow keys step {SIDEBAR_HANDLE_STEP:.0} px."))
         .range_value(f64::from(width), f64::from(lo), f64::from(hi))
         .range_step(f64::from(SIDEBAR_HANDLE_STEP))
-        .focusable(true).tab_always(true)
+        // A drag or a plain Tab never leaves the handle focused; with full keyboard access its line shows the focus.
+        .focusable(true).preserve_focus_on_press(true).no_focus_ring()
         .hover_group().press_group()
         .on_drag(move |s: &mut State, d: &mut rune::Drag, _: &mut Tx| sidebar_drag(s, d, window_w, left))
         .on_double_press(move |s: &mut State| sidebar_reset(s, window_w, left))
@@ -5849,6 +5850,32 @@ mod sidebar_tests {
         assert!((1280.0 - RAIL_W - rt.state.left_w - rt.state.right_w - CONVERSATION_MIN_W).abs() < 0.01);
         drag_handle(&mut rt, "sidebar-handle-right", 1000.0);
         assert!((rt.state.right_w - RIGHT_MIN_W).abs() < 0.01, "right minimum: {}", rt.state.right_w);
+    }
+
+    #[test]
+    fn the_resize_handles_take_no_focus_on_the_board_alone() {
+        let _guard = lock();
+        let focused = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        let on_handle = |rt: &rune::Runtime<State>| focused(rt).is_some_and(|k| k.starts_with("sidebar-handle"));
+        let mut rt = runtime(1280.0);
+        rt.set_full_keyboard_access(false);
+        rt.update(|s, _| crate::board::open(s));
+        rt.frame(0.2);
+        while let Some((g, at)) = rt.state.layout.groups.iter().find_map(|g| g.tabs.iter().position(|t| *t != crate::layout::Tab::Board).map(|at| (g.id, at))) {
+            rt.update(|s, _| crate::layout::close(s, g, at));
+            rt.frame(0.3);
+        }
+        assert!(crate::board::focused_active(&rt.state));
+        assert!(!on_handle(&rt), "closing the other tabs: {:?}", focused(&rt));
+        let mut stops = Vec::new();
+        for _ in 0..4 {
+            rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods::default() });
+            rt.frame(0.4);
+            stops.push(focused(&rt));
+        }
+        drag_handle(&mut rt, "sidebar-handle-left", 20.0);
+        let pressed = focused(&rt);
+        assert!(!stops.iter().chain([&pressed]).flatten().any(|k| k.starts_with("sidebar-handle")), "Tab: {stops:?}, press: {pressed:?}");
     }
 
     #[test]
