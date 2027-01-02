@@ -1303,8 +1303,8 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
     let title = s.model.row_title(ses, "Untitled");
     let show_shells = show_running_shells(ses.running_shells, m.busy(&ses.id));
     let mark = status_slot(s, ses, k, t);
-    // The second line says where the work is, when that is not the main checkout, and how many browser tabs and
-    // subagents it has. Without any the title is centred in a row of the same height.
+    // The second line says where the work is, when that is not the main checkout, its ticket, and how many browser
+    // tabs and subagents it has. Without any the title is centred in a row of the same height.
     let mut line2 = row().w_full().h(18.0).pl(23.0).gap(5.0).center_y();
     let mut full = snippet.is_some();
     if let Some(agent) = agent {
@@ -1315,6 +1315,15 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
         full = true;
         if linked { line2 = line2.child(glyph(&ic::WORKTREE, 13.0, detail_color).key(format!("row-worktree-{}", ses.id))); }
         line2 = line2.child(text(if linked { label } else { format!("⌥ {label}") }).font(META).color(detail_color).truncate().shrink().min_w(0.0));
+    }
+    let ticket = s.board.of_session.get(&ses.id);
+    if let Some((id, name)) = ticket {
+        // Beside a branch or an agent there is only room for the number.
+        let words = if full || name.is_empty() { id.clone() } else { format!("{id} {name}") };
+        let words = text(words).font(META).color(detail_color);
+        let mark = row().key(format!("row-ticket-{}", ses.id)).gap(5.0).center_y().child(glyph(&ic::BOARD, 12.0, detail_color));
+        line2 = line2.child(if full { mark.pl(7.0).child(words) } else { mark.shrink().min_w(0.0).child(words.truncate().shrink().min_w(0.0)) });
+        full = true;
     }
     if let Some(snippet) = snippet {
         line2 = line2.child(text(format!("· {}", snippet.replace(['[', ']'], "").replace(['\n', '\r'], " ")))
@@ -1363,6 +1372,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             crate::row_menu::open_session(s, actions_id.clone(), at);
         });
     let mut label = format!("{title}, {state}");
+    if let Some((id, name)) = ticket { label.push_str(&format!(", ticket {id} {name}")); }
     if show_shells { label.push_str(&format!(", {}", running_shells_label(ses.running_shells))); }
     if tabs > 0 { label.push_str(&format!(", {}", open_tabs_label(tabs))); }
     if let Some((working, total)) = agents { label.push_str(&format!(", {working} of {total} subagents working")); }
@@ -1372,7 +1382,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             .child(el().w(15.0).h(20.0).center().children(mark))
             .child(text(title).font(if unread { BASE_BOLD } else if selected { BASE_MED } else { BASE }).color(if focused { t.accent } else if selected { t.highlight } else { t.text })
                 .truncate().grow(1.0).shrink().min_w(0.0))
-            .child(text(fmt::rel_time(ses.updated, s.now)).font(META).color(detail_color).key("time"))
+            .child(text(fmt::rel_time(ses.listed_at(), s.now)).font(META).color(detail_color).key("time"))
             .child(row().pin(None, Some(0.0), Some(0.0), Some(0.0)).h(20.0).gap(2.0).pl(6.0).center_y()
                 .fill(if selected { t.sidebar_selected } else { t.hover }).group_opacity(0.0, 1.0)
                 .child(archive).child(actions)))
@@ -5859,6 +5869,20 @@ mod sidebar_tests {
         let seen: Vec<(&str, Vec<&str>)> = groups.iter().map(|g| (g.title, g.rows.iter().map(|r| r.id.as_str()).collect())).collect();
         assert_eq!(seen, [("Needs you", vec!["asks"]), ("Working", vec!["busy"]), ("Today", vec!["idle"])]);
         assert_eq!(groups.iter().map(|g| g.state).collect::<Vec<_>>(), [true, true, false]);
+    }
+
+    #[test]
+    fn a_row_shows_the_time_it_is_ordered_by() {
+        let _guard = lock();
+        let now = crate::fmt::now();
+        let mut s = listed(now);
+        s.project = Some("p".into());
+        // The agent replied just now; the user last wrote two hours ago.
+        s.model.sessions.get_mut("idle").unwrap().last_user = now - 7200.0;
+        let mut rt = rune::Runtime::new(s, view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let times: Vec<String> = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("time")).filter_map(|e| e.text).collect();
+        assert!(times.iter().any(|t| t == "2h"), "{times:?}");
     }
 
     #[test]

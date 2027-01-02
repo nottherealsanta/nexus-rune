@@ -26,6 +26,8 @@ fn session(id: &str, title: &str, status: &str, running_shells: Option<u64>, att
 fn sessions() -> Vec<Value> {
     let mut child = session("s_child", "Subagent with a tab", "idle", None, None);
     child["parent_id"] = json!("s_both");
+    let mut placed = session("s_placed", "Ticket in a worktree", "idle", None, None);
+    placed["directory"] = json!("/tmp/nexus-rune-shells-wt");
     vec![
         session("s_shells", "Shells running", "idle", Some(2), None),
         session("s_plain", "Ordinary row", "idle", None, None),
@@ -35,6 +37,8 @@ fn sessions() -> Vec<Value> {
         session("s_tabs", "Tabs open", "idle", None, None),
         session("s_busytabs", "Busy with a tab", "busy", None, None),
         session("s_both", "Shell and tabs", "idle", Some(1), None),
+        session("s_ticket", "Works on a ticket", "idle", None, None),
+        placed,
         child,
     ]
 }
@@ -74,7 +78,13 @@ fn answer(mut stream: TcpStream, setup: Setup) {
         "/api/config" => json!({"values":{"ui":{"reduced_motion":setup.reduced}},"revision":"r1"}),
         "/api/model" => json!({"models":[{"ref":"m/one","name":"One","context":100000,"efforts":["medium"]}]}),
         "/api/agent" => json!({"agents":[{"name":"build","mode":"primary"}]}),
-        "/api/project/p1/worktrees" => json!({"worktrees":[{"path":"/tmp/nexus-rune-shells","branch":"main","main":true}]}),
+        "/api/project/p1/worktrees" => json!({"worktrees":[{"path":"/tmp/nexus-rune-shells","branch":"main","main":true},
+            {"path":"/tmp/nexus-rune-shells-wt","branch":"feat/a-rather-long-branch-name-for-a-row","main":false}]}),
+        "/api/ticket" => json!({"tickets":[
+            {"id":"NEX-3","title":"An older ticket","status":"done","updated":9.0,"session":{"id":"s_ticket"}},
+            {"id":"NEX-14","title":"Faster session search on the real database","status":"in_progress","updated":5.0,"session":{"id":"s_ticket"}},
+            {"id":"NEX-15","title":"In a worktree","status":"in_progress","updated":5.0,"session":{"id":"s_placed"}},
+            {"id":"NEX-16","title":"Not started","status":"todo","updated":5.0,"session":null}]}),
         "/api/manager" => json!({"enabled":false}),
         "/api/browser/tabs" => tabs(),
         "/api/session/s_open/open" => json!({"session":session("s_open", "Open session", "idle", None, None),
@@ -178,6 +188,23 @@ fn browser_tabs_show_apart_from_the_shell_mark() {
         let (shell, tab) = (rect(&tree, "row-running-shells-s_both"), rect(&tree, "row-tabs-s_both"));
         assert!(shell[0] + shell[2] < tab[0], "{theme}: shell mark {shell:?} and tab count {tab:?} overlap");
         assert_eq!(rect(&tree, "s_tabs")[3], rect(&tree, "s_plain")[3], "{theme}: row height changed");
+    }
+}
+
+#[test]
+fn a_row_shows_its_sessions_ticket() {
+    for (name, theme) in [("light-row-ticket", "light"), ("dark-row-ticket", "dark")] {
+        let tree = run(name, theme, Setup::default());
+        let shown = |text: &str| tree.iter().any(|e| e["text"].as_str() == Some(text));
+        assert!(shown("NEX-14 Faster session search on the real database"), "{theme}: the ticket in progress, not the done one");
+        assert!(shown("NEX-15") && !shown("NEX-15 In a worktree"), "{theme}: only the number beside a branch");
+        assert!(find(&tree, "s_ticket").unwrap()["label"].as_str().unwrap().contains("ticket NEX-14"));
+        for id in ["s_ticket", "s_placed"] {
+            let (row, mark) = (rect(&tree, id), rect(&tree, &format!("row-ticket-{id}")));
+            assert!(mark[0] >= row[0] && mark[0] + mark[2] <= row[0] + row[2], "{theme}: {mark:?} leaves {row:?}");
+            assert_eq!(row[3], rect(&tree, "s_plain")[3], "{theme}: row height changed");
+        }
+        assert!(find(&tree, "row-ticket-s_plain").is_none());
     }
 }
 

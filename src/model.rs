@@ -62,6 +62,13 @@ pub struct StoppedHandoff {
 }
 
 impl Session {
+    /// The time a sidebar row is ordered by and shows: the last user message, or creation without one. A Manager
+    /// episode also moves with its own activity.
+    pub fn listed_at(&self) -> f64 {
+        if self.kind == "manager" { return if self.last_user > 0.0 { self.last_user.max(self.updated) } else { self.updated.max(self.created) }; }
+        if self.last_user > 0.0 { self.last_user } else { self.created }
+    }
+
     /// The user-started handoff whose lifecycle the timeline and Esc can control.
     pub fn user_handoff(&self) -> Option<&Handoff> {
         self.handoff.as_ref().filter(|h| h.reason == "user" && !h.id.is_empty())
@@ -1184,10 +1191,9 @@ impl Model {
         let mut ss: Vec<&Session> = self.sessions.values()
             .filter(|s| s.kind != "manager" && s.kind != "chat" && s.project_id == project && s.parent_id.is_none() && (archived || !s.archived))
             .collect();
-        let at = |s: &Session| if s.last_user > 0.0 { s.last_user } else { s.created };
         ss.sort_by(|a, b| a.archived.cmp(&b.archived)
             .then(self.sidebar_working(&b.id).cmp(&self.sidebar_working(&a.id)))
-            .then(at(b).total_cmp(&at(a))).then(a.id.cmp(&b.id)));
+            .then(b.listed_at().total_cmp(&a.listed_at())).then(a.id.cmp(&b.id)));
         ss
     }
 
@@ -1196,10 +1202,9 @@ impl Model {
         let mut ss: Vec<&Session> = self.sessions.values()
             .filter(|s| s.kind == "manager" && s.parent_id.is_none() && (archived || !s.archived))
             .collect();
-        let at = |s: &Session| if s.last_user > 0.0 { s.last_user.max(s.updated) } else { s.updated.max(s.created) };
         ss.sort_by(|a, b| a.archived.cmp(&b.archived)
             .then(self.sidebar_working(&b.id).cmp(&self.sidebar_working(&a.id)))
-            .then(at(b).total_cmp(&at(a))).then(a.id.cmp(&b.id)));
+            .then(b.listed_at().total_cmp(&a.listed_at())).then(a.id.cmp(&b.id)));
         ss
     }
 

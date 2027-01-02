@@ -2,6 +2,8 @@
 //! projects. The middle column holds Needs you over Working. Only a card that needs you is filled; To do
 //! and Done are lines. Clicking a ticket opens it over the board (`board_panel.rs`). Look: Nexus Prime's DESIGN.md.
 
+use std::collections::HashMap;
+
 use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 use serde_json::Value;
@@ -38,6 +40,8 @@ pub struct Board {
     pub scope_open: bool,
     /// Tickets that need the user across all projects, for the rail entry.
     pub needs_count: usize,
+    /// The ticket each session works on, as its id and title, for the session rows.
+    pub of_session: HashMap<String, (String, String)>,
     /// The ticket open over the board (`board_panel.rs`).
     pub panel: crate::board_panel::Panel,
     seq: u64,
@@ -55,6 +59,7 @@ impl Default for Board {
             show_archived: false,
             scope_open: false,
             needs_count: 0,
+            of_session: HashMap::new(),
             panel: Default::default(),
             seq: 0,
         }
@@ -308,7 +313,24 @@ pub fn load(s: &mut State) {
     );
 }
 
-/// `GET /api/ticket` for the rail's count of tickets that need the user, across all projects.
+/// Each ticket's current session with the ticket's id and title. A session on several shows the one in
+/// progress, then the latest changed, as Core's `ticket_for_session` does.
+fn tickets_by_session(list: &[Value]) -> HashMap<String, (String, String)> {
+    let rank = |v: &Value| (v["status"] == "in_progress", v["updated"].as_f64().unwrap_or(0.0));
+    let mut best: HashMap<&str, &Value> = HashMap::new();
+    for v in list {
+        let Some(session) = v["session"]["id"].as_str() else { continue };
+        let old = best.entry(session).or_insert(v);
+        if rank(v) > rank(old) {
+            *old = v;
+        }
+    }
+    let word = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    best.into_iter().map(|(session, v)| (session.to_owned(), (word(&v["id"]), word(&v["title"])))).collect()
+}
+
+/// `GET /api/ticket` for the rail's count of tickets that need the user, across all projects, and the
+/// session rows' tickets.
 pub fn load_rail(s: &mut State) {
     net::send(
         &s.handle,
@@ -316,6 +338,13 @@ pub fn load_rail(s: &mut State) {
         "/api/ticket",
         None,
         |s: &mut State, r, _: &mut Tx| {
+            if let Some(list) = r.as_ref().ok().and_then(|v| v["tickets"].as_array()) {
+                let of_session = tickets_by_session(list);
+                if s.board.of_session != of_session {
+                    s.board.of_session = of_session;
+                    s.model.bump();
+                }
+            }
             let count = match r {
                 Ok(v) => v["tickets"].as_array().map_or(0, |list| {
                     list.iter().filter(|t| needs_you(t).is_some()).count()
