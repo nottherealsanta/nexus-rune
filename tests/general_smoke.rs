@@ -301,6 +301,9 @@ impl Run {
             && e["path"].as_str().is_some_and(|p| p.ends_with("/composer/scroll/input") || p == "composer/input"))
     }
     fn texts(&self) -> Vec<&str> { self.elements.iter().filter_map(|e| e["text"].as_str()).collect() }
+    fn general_selected(&self) -> bool {
+        self.keyed(GENERAL).is_some_and(|e| e["itemSelected"].as_bool().unwrap_or(false))
+    }
 }
 
 fn run_in(dir: &std::path::Path, name: &str, script: &str, fixture: Fixture, session: Option<&str>, at: &str) -> Run {
@@ -355,7 +358,8 @@ fn view_all_sessions_in_the_manager_dropdown_list_general_and_the_rail_puts_gene
     assert!(els.has_key("m1") && els.text_at("row-agent-m1") == "Manager", "the Manager session is listed with its agent name");
     assert!(els.has_key("c1") && els.text_at("row-agent-c1") == "WhatsApp", "the WhatsApp chat is listed with its own agent name");
     assert!(els.has_text("Asha"));
-    assert!(els.has_key("general-head") && !els.has_key("new"), "the header reads General in place of New session");
+    assert!(!els.has_key("general-head") && !els.has_key("new") && els.has_key("new-conversation"),
+        "General lists sessions without the General heading or New conversation row, with a quiet plus beside Search");
 }
 
 #[test]
@@ -365,21 +369,24 @@ fn general_is_the_diamond_first_tile_even_with_no_projects() {
     let run = run_in_fresh("no-projects", "[]", fixture.clone(), None, "3.0");
     assert!(run.has_key(GENERAL) && !run.has_key("p1"), "General stays when there are no projects");
     let selected = run_in_fresh("no-projects-general", r#"[{"t":1.4,"type":"tap","key":"general"}]"#, fixture, None, "3.0");
-    assert!(selected.has_key("general-head"), "clicking the diamond lists General sessions");
+    assert!(selected.general_selected() && !selected.has_key("general-head"),
+        "clicking the diamond lists General sessions without a heading");
     assert!(selected.has_key("m1") && selected.has_key("c1"), "with no projects General still lists Manager and WhatsApp");
 }
 
 #[test]
-fn general_hover_tooltip_is_one_line_with_nonzero_counts_only() {
+fn general_tile_has_no_hover_card_and_keeps_its_label() {
     let fixture = Fixture::projects(&["p1"]).with_chats().running().manager_busy();
-    let run = run("hover", r#"[{"t":1.2,"type":"move","key":"general"}]"#, fixture);
-    assert!(run.has_key("rail-popup-general"), "hovering General opens its tooltip");
-    let line = run.text_at("rail-popup-general-counts");
-    assert_eq!(line, "2 running", "only nonzero counts on one line: {line:?}");
-    assert!(!run.has_key("rail-popup-general-path"), "General is not a project and has no path line");
-    assert!(run.elements.iter().any(|e| e["label"].as_str() == Some("General details")), "the tooltip is named General");
-    let counts = run.elements.iter().filter(|e| e["text"].as_str() == Some("2")).count();
+    let hovered = run("hover", r#"[{"t":1.2,"type":"move","key":"general"}]"#, fixture);
+    assert!(!hovered.has_key("rail-popup-general"), "hovering General opens no tooltip");
+    assert!(!hovered.elements.iter().any(|e| e["label"].as_str() == Some("General details")), "no General details tooltip");
+    let tile = hovered.keyed(GENERAL).expect("General tile");
+    let label = tile["label"].as_str().unwrap_or_default();
+    assert!(label.contains("General") && label.contains("2 running"), "the accessible label keeps the counts: {label:?}");
+    let counts = hovered.elements.iter().filter(|e| e["text"].as_str() == Some("2")).count();
     assert!(counts > 0, "the running corner count is drawn on the General tile");
+    let key = run("hover-key", r#"[{"t":1.4,"type":"tap","key":"p1"},{"t":1.8,"type":"key","name":"Up"}]"#, Fixture::projects(&["p1"]).with_chats());
+    assert!(!key.has_key("rail-popup-general"), "keyboard focus on General opens no tooltip either");
 }
 
 #[test]
@@ -405,35 +412,36 @@ fn general_is_immovable_has_no_context_menu_and_refuses_drops_before_it() {
 fn keyboard_moves_through_general_and_projects_and_enter_opens_general() {
     let fixture = Fixture::projects(&["p1"]).with_chats();
     let down = run("key-down", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.8,"type":"key","name":"Down"}]"#, fixture.clone());
-    assert!(down.has_key("general-head"), "moving focus with Down does not activate a project");
+    assert!(down.general_selected(), "moving focus with Down does not activate a project");
+    assert!(!down.has_key("general-head"), "General has no list heading");
     assert!(down.has_key("rail-popup-p1"), "Down moves from General to the first project: {:?}", down.elements.iter().filter_map(|e| e["key"].as_str()).collect::<Vec<_>>());
     let up = run("key-up", r#"[{"t":1.4,"type":"tap","key":"p1"},{"t":1.8,"type":"key","name":"Up"}]"#, fixture.clone());
-    assert!(up.has_key("rail-popup-general"), "Up from the first project moves to General");
+    assert!(!up.has_key("rail-popup-general"), "Up from the first project moves to General, which has no tooltip");
     let enter = run("key-enter", r#"[{"t":1.4,"type":"tap","key":"p1"},{"t":1.8,"type":"key","name":"Up"},{"t":2.2,"type":"key","name":"Enter"}]"#, fixture.clone());
-    assert!(enter.has_key("general-head"), "Enter on focused General lists all General sessions");
+    assert!(enter.general_selected() && !enter.has_key("general-head"), "Enter on focused General lists all General sessions");
     assert!(enter.has_key("m1") && enter.has_key("c1"));
     let back = run("key-back", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.8,"type":"key","name":"Down"},{"t":2.2,"type":"key","name":"Enter"}]"#, fixture);
-    assert!(!back.has_key("general-head") && back.has_key("new"), "Enter on the project tile leaves General for that project");
+    assert!(!back.general_selected() && back.has_key("new"), "Enter on the project tile leaves General for that project");
 }
 
 #[test]
 fn general_selection_is_active_and_picking_a_project_restores_its_layout() {
     let fixture = Fixture::projects(&["p1"]).with_chats();
     let general = run("selected", r#"[{"t":1.4,"type":"tap","key":"general"}]"#, fixture.clone());
-    assert!(general.has_key("general-head"), "General is active");
+    assert!(general.general_selected() && !general.has_key("general-head"), "General is active without a heading");
     let styles = general.keyed(GENERAL).unwrap();
     assert_eq!(styles["itemSelected"], true, "the General tile is shown selected while active: {styles}");
     assert!(!general.keyed("p1").unwrap()["itemSelected"].as_bool().unwrap_or(false), "the project is not selected while General is active");
     let chat = run("chat-layout", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.8,"type":"tap","key":"c1"}]"#, fixture.clone());
-    assert!(chat.has_key("general-head") && chat.has_text("WhatsApp chat timeline text"));
+    assert!(chat.general_selected() && chat.has_text("WhatsApp chat timeline text"));
     let project = run("leave-general", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.8,"type":"tap","key":"c1"},{"t":2.4,"type":"tap","key":"p1"}]"#, fixture.clone());
-    assert!(!project.has_key("general-head") && project.has_key("new"), "picking the project leaves General");
+    assert!(!project.general_selected() && project.has_key("new"), "picking the project leaves General");
     assert!(!project.keyed(GENERAL).unwrap()["itemSelected"].as_bool().unwrap_or(false), "General is not selected while a project is active");
     assert_eq!(project.keyed("p1").unwrap()["itemSelected"], true, "the picked project is selected");
     assert!(project.has_text("Project timeline text"), "the project's own layout and session return");
     assert!(!project.has_text("WhatsApp chat timeline text"), "General's chat tab does not leak into the project layout");
     let again = run("return-general", r#"[{"t":1.2,"type":"tap","key":"general"},{"t":1.5,"type":"tap","key":"c1"},{"t":1.9,"type":"tap","key":"p1"},{"t":2.4,"type":"tap","key":"general"}]"#, fixture);
-    assert!(again.has_key("general-head") && again.has_text("WhatsApp chat timeline text"), "General keeps its own layout while a project keeps its own");
+    assert!(again.general_selected() && again.has_text("WhatsApp chat timeline text"), "General keeps its own layout while a project keeps its own");
 }
 
 #[test]
@@ -443,9 +451,9 @@ fn general_is_remembered_after_restart() {
     let _ = std::fs::remove_dir_all(&dir);
     let fixture = Fixture::projects(&["p1"]).with_chats();
     let first = run_in(&dir, "restore-one", r#"[{"t":1.4,"type":"tap","key":"general"}]"#, fixture.clone(), Some("s1"), "3.0");
-    assert!(first.has_key("general-head"));
+    assert!(first.general_selected() && !first.has_key("general-head"));
     let restored = run_in(&dir, "restore-two", "[]", fixture, None, "3.0");
-    assert!(restored.has_key("general-head") && !restored.has_key("new"), "General is restored as the last place");
+    assert!(restored.general_selected() && !restored.has_key("new"), "General is restored as the last place");
     assert!(restored.has_key("m1") && restored.has_key("c1"), "restored General lists Manager and WhatsApp sessions");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -472,8 +480,9 @@ fn general_hides_previous_project_files_git_and_terminals() {
 fn an_empty_session_list_says_nothing_unless_it_shows_archived_sessions() {
     let project = run("empty-project", "[]", Fixture::projects(&["p1"]).empty_sessions());
     let general = run("empty-general", r#"[{"t":1.2,"type":"secondary-click","key":"manager"},{"t":1.6,"type":"tap","key":"manager-menu-all-sessions"}]"#, Fixture::projects(&["p1"]).empty_sessions());
-    for (els, head) in [(&project, "new"), (&general, "general-head")] {
+    for (els, head) in [(&project, "new"), (&general, "new-conversation")] {
         assert!(els.has_key(head) && els.has_key("show-archived"));
+        assert!(!els.has_key("general-head"));
         assert!(!els.has_key("empty"));
         assert!(!els.has_text("No sessions yet") && !els.has_text("No Manager sessions yet"));
     }
@@ -504,7 +513,8 @@ fn general_rows_show_the_agent_names_from_the_agents_list() {
     assert_eq!(els.text_at("row-agent-m1"), "Nex", "the Nex conversation shows its agent's name");
     assert_eq!(els.text_at("row-agent-m2"), "Annie", "the Annie conversation shows its agent's name");
     assert_eq!(els.text_at("row-agent-c1"), "WhatsApp", "WhatsApp chats keep WhatsApp");
-    assert!(els.has_key("new-conversation"), "an agent list adds New conversation at the top of General");
+    assert!(els.has_key("new-conversation") && !els.has_key("general-head"), "General has the plus beside Search and no heading");
+    assert_eq!(els.keyed("new-conversation").unwrap()["label"].as_str(), Some("New conversation"));
 }
 
 #[test]
@@ -595,8 +605,10 @@ fn a_refused_choice_shows_the_reason_from_core() {
 fn an_older_core_keeps_general_exactly_as_it_was() {
     let fixture = Fixture::projects(&["p1"]).with_chats();
     let els = run_in_fresh("old-core", r#"[{"t":1.4,"type":"tap","key":"general"}]"#, fixture.clone(), None, "2.6");
-    assert!(els.has_key("general-head"));
-    assert!(!els.has_key("new-conversation"), "no New conversation when the Core has no agents route");
+    assert!(!els.has_key("general-head"), "General has no heading even on an older Core");
+    assert!(els.has_key("new-conversation") && !els.has_key("new"), "General keeps the quiet plus beside Search");
+    let plus = run_in_fresh("old-core-plus", r#"[{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"new-conversation"}]"#, fixture.clone(), None, "2.8");
+    assert!(!plus.has_key("general-picker"), "no picker when the Core has no agents route");
     assert!(!els.has_key("general-agents-list"), "the empty General stays the quiet diamond");
     assert!(!els.has_key("general-agents-list"));
     assert_eq!(els.text_at("row-agent-m1"), "Manager", "Manager sessions keep the Manager label");
