@@ -699,10 +699,8 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
             .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| key(s, ev, tx)));
     let mut page = row().key("board-page").grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).items_stretch().fill(t.canvas)
         .on_layout_tx(|s: &mut State, [_, _, w, _], tx: &mut Tx| {
-            if (s.board_width - w).abs() > 0.5 {
-                s.board_width = w;
-                tx.live_only();
-            }
+            // The pane's width decides whether the ticket panel sits beside the columns or over them.
+            if (s.board_width - w).abs() > 0.5 { s.board_width = w; s.model.bump(); } else { tx.live_only(); }
         })
         .child(main);
     if s.board.panel.open {

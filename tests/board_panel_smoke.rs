@@ -458,6 +458,16 @@ fn escape_closes_the_panel_and_leaves_the_board_open() {
 }
 
 #[test]
+fn closing_the_sidebar_moves_an_open_panel_beside_the_columns() {
+    // At this width there is room beside the columns only without the sidebar.
+    let toggle = r#",{"t":3.0,"type":"tap","key":"left-toggle"}"#;
+    let r = run("panel-sidebar", "1280x800", "light", &open_script("NEX-1", toggle), "4.2", Scenario::default());
+    let (panel, cols) = (r.rect("board-panel"), r.rect("board-columns"));
+    assert!((panel[0] + panel[2] - 1280.0).abs() < 2.0, "the panel ends at the window's edge: {panel:?}");
+    assert!(cols[0] + cols[2] <= panel[0] + 2.0, "the columns make room: panel={panel:?} cols={cols:?}");
+}
+
+#[test]
 fn narrow_windows_overlay_the_panel_and_wide_ones_shrink_the_columns() {
     let script = open_script("NEX-1", "");
     let narrow = run("narrow", "1024x800", "dark", &script, "3.2", Scenario::default());
