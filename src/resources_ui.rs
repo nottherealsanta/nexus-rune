@@ -624,7 +624,8 @@ fn rows(s: &State, k: &Kit, t: &Tokens, kind: Kind, selected: usize, v: &View, c
             list.push(section(t, &ic::BRANCH, format!("Subagents ({})", v.subagents.len()), live, "resources-subagents-head"));
             if v.subagents.is_empty() { list.push(empty_row(t, "No subagents.", "resources-subagents-empty")); }
         }
-        for (i, child) in v.subagents.iter().enumerate() {
+        let guides = nexus_interface::tree_guides(&v.subagents.iter().map(|c| c.depth).collect::<Vec<_>>());
+        for (i, (child, guides)) in v.subagents.iter().zip(guides).enumerate() {
             let index = i;
             let id = child.id.clone();
             let title = session_label(s, &id);
@@ -645,9 +646,10 @@ fn rows(s: &State, k: &Kit, t: &Tokens, kind: Kind, selected: usize, v: &View, c
             }
             let agent_tone = if live { s.model.sessions.get(&id).map(|c| agent_color(t, &c.agent)).unwrap_or(t.secondary) } else { t.faint };
             let lead = row().gap(0.0).shrink()
-                .child(el().w(14.0 * child.depth as f32))
+                .child(el().w(crate::ui::TREE_STEP * child.depth as f32))
                 .child(mark(k, t, state, tone));
             let mut r = entry(format!("resource-subagent-{id}"), format!("Subagent {title}"), index == selected, t, compact)
+                .children((!guides.is_empty()).then(|| crate::ui::tree_lines(&guides, if compact { 19.0 } else { 21.0 }, t).key(format!("resource-subagent-lines-{id}"))))
                 .child(lead)
                 .child(two_line(
                     text(title).font(if live { BASE_MED } else { BASE }).color(if live { t.text } else { t.faint }).truncate().shrink().min_w(0.0),

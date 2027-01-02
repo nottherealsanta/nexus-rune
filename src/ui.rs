@@ -1039,8 +1039,27 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     }
 }
 
+/// The width of one level in a nested list of subagents.
+pub(crate) const TREE_STEP: f32 = 18.0;
+
+/// The lines that tie a nested row to its parent, over the row's full height: one column per level, the first
+/// centred on `x`, the middle of a top-level row's mark (`nexus_interface::tree_guides`).
+pub(crate) fn tree_lines(guides: &[bool], x: f32, t: &Tokens) -> El {
+    let mut all = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).a11y_hidden();
+    for (level, open) in guides.iter().enumerate() {
+        let own = level + 1 == guides.len();
+        let part = |on: bool| el().w(1.0).grow(1.0).fill(if on { t.border_strong } else { rune::Color::TRANSPARENT });
+        let left = x + TREE_STEP * level as f32;
+        all = all.child(col().pin(Some(left), Some(0.0), None, Some(0.0)).w(1.0).child(part(own || *open)).child(part(*open)));
+        if own {
+            all = all.child(row().pin(Some(left), Some(0.0), None, Some(0.0)).w(TREE_STEP - 9.0).center_y().child(el().grow(1.0).h(1.0).fill(t.border_strong)));
+        }
+    }
+    all
+}
+
 /// The Subagents section below the session list: the viewed session tree's direct children, their own children
-/// nested below, one press to open.
+/// nested below at every level, one press to open.
 fn subagents_section(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     let m = &s.model;
     let viewed = m.selected()?;
@@ -1051,7 +1070,8 @@ fn subagents_section(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     let active = rows.iter().filter(|r| r.active()).count();
     let title_of = |id: &str| m.sessions.get(id).map(|c| if c.title.trim().is_empty() { "Untitled".to_owned() } else { c.title.clone() }).unwrap_or_default();
     let mut list = col().w_full().pb(6.0);
-    for r in rows {
+    let guides = nexus_interface::tree_guides(&rows.iter().map(|r| r.depth).collect::<Vec<_>>());
+    for (r, guides) in rows.into_iter().zip(guides) {
         let id = r.id.clone();
         let id_for_focus = id.clone();
         let selected = viewed == r.id;
@@ -1067,13 +1087,14 @@ fn subagents_section(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
             _ => dots_full(11.0, t.muted),
         };
         let elapsed = m.sessions.get(&r.id).map(|c| fmt::rel_time(c.updated, s.now)).unwrap_or_default();
-        list = list.child(row().key(format!("subagent-{}", r.id)).w_full().min_h(m::HEIGHT_COMPACT).pl(m::SPACE_3 + 14.0 * r.depth as f32).pr(m::SPACE_3).py(1.0).gap(m::SPACE_2).center_y()
+        list = list.child(row().key(format!("subagent-{}", r.id)).w_full().min_h(m::HEIGHT_COMPACT).pl(m::SPACE_3 + TREE_STEP * r.depth as f32).pr(m::SPACE_3).py(1.0).gap(m::SPACE_2).center_y()
             .fill(if selected { t.sidebar_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
             .role("button").label(format!("{title}, {}", r.status)).focusable(true).no_focus_ring().focus_selected(selected)
             .on_focus_change(move |s: &mut State, on, _| {
                 if on { s.focused_session_row = Some(id_for_focus.clone()); }
                 else if s.focused_session_row.as_deref() == Some(id_for_focus.as_str()) { s.focused_session_row = None; }
             })
+            .children((!guides.is_empty()).then(|| tree_lines(&guides, m::SPACE_3 + 7.0, t).key(format!("subagent-lines-{}", r.id))))
             .child(el().w(14.0).center().child(mark))
             .child(col().grow(1.0).shrink().min_w(0.0)
                 .child(text(title).font(if selected { BASE_MED } else { BASE }).color(if row_focus { t.accent } else { t.text }).truncate())
@@ -1086,7 +1107,7 @@ fn subagents_section(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
         .child(row().key("subagents-head").w_full().px(14.0).pt(8.0).pb(4.0).gap(6.0).center_y()
             .child(text("Subagents").font(META).color(t.muted).grow(1.0))
             .child(text(format!("{active} active")).font(META).color(if active > 0 { t.text } else { t.faint })))
-        .child(col().w_full().max_h(224.0).scroll(ScrollSpec::default()).child(list).scroll_bar_styled(crate::theme::scroll_style(t))))
+        .child(col().w_full().max_h(312.0).scroll(ScrollSpec::default()).child(list).scroll_bar_styled(crate::theme::scroll_style(t))))
 }
 
 /// One headed run of the session list.
