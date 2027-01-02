@@ -66,7 +66,7 @@ pub fn project_title(s: &State, t: &Tokens) -> El {
 enum EntryKind {
     Head { key: &'static str, title: &'static str, count: usize },
     Ticket { v: Value, needs: bool, all: bool },
-    ShowAll { count: usize },
+    Archived { count: usize, open: bool },
 }
 
 #[derive(Clone)]
@@ -89,8 +89,8 @@ impl Entry {
             estimate: if needs { 96.0 } else if v["status"] == "in_progress" { 60.0 } else { TARGET },
         }
     }
-    fn show_all(count: usize) -> Self {
-        Self { key: "b-show-all".into(), kind: EntryKind::ShowAll { count }, estimate: 48.0 }
+    fn archived(count: usize, open: bool) -> Self {
+        Self { key: "b-archived".into(), kind: EntryKind::Archived { count, open }, estimate: 48.0 }
     }
 }
 
@@ -113,11 +113,15 @@ fn entries(s: &State) -> Vec<Entry> {
         out.push(Entry::head("todo", "To do", c.todo.len()));
         for v in c.todo { out.push(Entry::ticket(v, all)); }
     }
-    if !c.done.is_empty() {
-        out.push(Entry::head("done", "Done", c.done.len()));
-        let shown = if s.board.show_all_done { c.done.len() } else { c.done.len().min(board::DONE_PAGE) };
-        for v in &c.done[..shown] { out.push(Entry::ticket(v, all)); }
-        if shown < c.done.len() { out.push(Entry::show_all(c.done.len())); }
+    let (recent, archived) = board::split_done(&c.done, crate::fmt::now());
+    if !recent.is_empty() {
+        out.push(Entry::head("done", "Done", recent.len()));
+        for v in recent { out.push(Entry::ticket(v, all)); }
+    }
+    if !archived.is_empty() {
+        let open = s.board.show_archived;
+        out.push(Entry::archived(archived.len(), open));
+        if open { for v in archived { out.push(Entry::ticket(v, all)); } }
     }
     out
 }
@@ -134,7 +138,7 @@ fn board_rows(entries: Vec<Entry>, t: Tokens, w: f32) -> El {
             move |s: &State, i| match &items.get(i).map(|e| &e.kind) {
                 Some(EntryKind::Head { key, title, count }) => parts::section_head(format!("b-{key}"), title, *count, 18.0, &t),
                 Some(EntryKind::Ticket { v, needs, all }) => ticket_row(s, v, *needs, *all, &t, w),
-                Some(EntryKind::ShowAll { count }) => show_all_row(&t, *count),
+                Some(EntryKind::Archived { count, open }) => archived_row(&t, *count, *open),
                 None => el(),
             })
         .virtual_row_estimates(move |_: &State, i| estimates.get(i).map(|e| e.estimate))
@@ -143,11 +147,14 @@ fn board_rows(entries: Vec<Entry>, t: Tokens, w: f32) -> El {
         .virtual_keep_mounted_up_to(12)
 }
 
-fn show_all_row(t: &Tokens, count: usize) -> El {
-    row().key("b-show-all").w_full().min_h(TARGET).pl(EDGE).pr(RIGHT).center_y().role("button").label("Show all done tickets")
+fn archived_row(t: &Tokens, count: usize, open: bool) -> El {
+    row().key("b-archived").w_full().min_h(TARGET).pl(EDGE).pr(RIGHT).gap(8.0).center_y().role("button").expanded(open)
+        .label(format!("Archived, {count} tickets"))
         .press_fill(t.hover)
-        .child(text(format!("Show all {count}")).font(style::meta(400.0)).color(t.muted))
-        .on_press(|s: &mut State| board::toggle_show_all(s))
+        .child(text("Archived").font(style::meta(400.0)).color(t.muted))
+        .child(text(count.to_string()).font(style::meta(400.0)).color(t.muted))
+        .child(ic::disclosure(open, t.muted))
+        .on_press(|s: &mut State| board::toggle_archived(s))
 }
 
 /// Why a file cannot be read, under its ticket.

@@ -48,7 +48,7 @@ grow.
 
 ## Board
 
-One scrolling list: Needs you, Working, To do, Done (the latest five, then "Show all"). Empty groups are left out. The
+One scrolling list: Needs you, Working, To do, Done (the last day), and a closed "Archived" row that opens the older ones in place. Empty groups are left out. The
 empty board is one sentence on what a ticket is for, and a New ticket button.
 
 - **Rows** follow the session row. A to-do ticket has its id at the right, a done one its age. Only a ticket that needs

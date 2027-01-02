@@ -966,7 +966,7 @@ pub fn restore(s: &mut State, tx: &mut Tx) {
 }
 
 fn board_anchor_valid(s: &State, key: &str) -> bool {
-    if matches!(key, "b-needs" | "b-working" | "b-todo" | "b-done" | "b-show-all" | "board-empty") { return true; }
+    if matches!(key, "b-needs" | "b-working" | "b-todo" | "b-done" | "b-archived" | "board-empty") { return true; }
     let Some(list) = s.board.list.as_deref() else { return false };
     let (all, project) = crate::board::scope(s);
     let c = crate::board::columns(list, all, project, |v| crate::board::working(s, v));

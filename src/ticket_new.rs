@@ -179,7 +179,7 @@ fn finish_create(s: &mut State, id: &str, project_id: Option<&str>) {
         s.layout.ensure_board(true);
     }
     s.board.selected = Some(id.to_owned());
-    s.board.show_all_done = false;
+    s.board.show_archived = false;
     s.model.bump();
     if s.is_phone() {
         crate::board::load(s);

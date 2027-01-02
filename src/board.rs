@@ -15,8 +15,8 @@ use crate::metrics as m;
 use crate::ui::{BASE, BASE_MED, META, META_MED, MONO};
 
 const PAGE_TITLE: rune::TextStyle = rune::TextStyle::new(20.0, 700.0).lh(28.0);
-/// How many Done tickets show before Show all.
-pub(crate) const DONE_PAGE: usize = 5;
+/// How long a ticket stays under Done before it is archived: one day, in seconds.
+const ARCHIVE_AFTER: f64 = 86_400.0;
 pub(crate) const EMPTY_BOARD_TEXT: &str =
     "A ticket is work you hand to an agent. It keeps the goal, the progress and any question for you.";
 
@@ -32,7 +32,8 @@ pub struct Board {
     pub unavailable: bool,
     pub error: Option<String>,
     pub selected: Option<String>,
-    pub show_all_done: bool,
+    /// The Archived list under Done is open.
+    pub show_archived: bool,
     /// The header's project switch is open.
     pub scope_open: bool,
     /// Tickets that need the user across all projects, for the rail entry.
@@ -51,7 +52,7 @@ impl Default for Board {
             unavailable: false,
             error: None,
             selected: None,
-            show_all_done: false,
+            show_archived: false,
             scope_open: false,
             needs_count: 0,
             panel: Default::default(),
@@ -178,11 +179,6 @@ pub fn columns<'a>(tickets: &'a [Value], all: bool, project: Option<&str>, worki
             .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
     });
     done.sort_by(|a, b| {
-        let done_at = |v: &Value| {
-            v["done_at"]
-                .as_f64()
-                .unwrap_or_else(|| v["updated"].as_f64().unwrap_or(0.0))
-        };
         done_at(b)
             .total_cmp(&done_at(a))
             .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
@@ -194,12 +190,14 @@ pub fn columns<'a>(tickets: &'a [Value], all: bool, project: Option<&str>, worki
     }
 }
 
-fn done_slice<'a>(done: &[&'a Value], show_all: bool) -> Vec<&'a Value> {
-    if show_all || done.len() <= DONE_PAGE {
-        done.to_vec()
-    } else {
-        done[..DONE_PAGE].to_vec()
-    }
+/// When the ticket was done; a hand-edited file may not say, then when it last changed.
+fn done_at(v: &Value) -> f64 {
+    v["done_at"].as_f64().or_else(|| v["updated"].as_f64()).unwrap_or(0.0)
+}
+
+/// Done tickets, newest first, as those of the last day and the archived rest.
+pub(crate) fn split_done<'a, 'b>(done: &'b [&'a Value], now: f64) -> (&'b [&'a Value], &'b [&'a Value]) {
+    done.split_at(done.partition_point(|v| now - done_at(v) < ARCHIVE_AFTER))
 }
 
 /// Whether the board is the page on screen (desktop centre view or the phone's Board tab).
@@ -232,7 +230,7 @@ pub fn open(s: &mut State) {
         crate::phone::goto(s, crate::phone::Page::Board);
         crate::board_panel::close(s);
         s.board.selected = None;
-        s.board.show_all_done = false;
+        s.board.show_archived = false;
         s.model.bump();
         load(s);
         return;
@@ -240,7 +238,7 @@ pub fn open(s: &mut State) {
     crate::board_panel::close(s);
     s.board.open = true;
     s.board.selected = None;
-    s.board.show_all_done = false;
+    s.board.show_archived = false;
     s.layout.ensure_board(true);
     if let Some(gid) = s.layout.reading_order().first().copied() {
         if let Some(ti) = s.layout.group(gid).and_then(|g| g.tabs.iter().position(|t| *t == Tab::Board)) {
@@ -261,13 +259,13 @@ pub fn set_all(s: &mut State, all: bool) {
     s.board.error = None;
     s.board.unavailable = false;
     s.board.selected = None;
-    s.board.show_all_done = false;
+    s.board.show_archived = false;
     s.model.bump();
     load(s);
 }
 
-pub fn toggle_show_all(s: &mut State) {
-    s.board.show_all_done = !s.board.show_all_done;
+pub fn toggle_archived(s: &mut State) {
+    s.board.show_archived = !s.board.show_archived;
     s.model.bump();
 }
 
@@ -349,12 +347,10 @@ fn ordered_ids(s: &State) -> Vec<String> {
     };
     let (all, project) = scope(s);
     let c = columns(list, all, project, |v| working(s, v));
+    let (recent, archived) = split_done(&c.done, crate::fmt::now());
+    let shown: &[&Value] = if s.board.show_archived { archived } else { &[] };
     let mut ids: Vec<String> = Vec::new();
-    for group in [
-        c.todo.clone(),
-        c.progress.clone(),
-        done_slice(&c.done, s.board.show_all_done),
-    ] {
+    for group in [c.todo.as_slice(), c.progress.as_slice(), recent, shown] {
         for v in group {
             if let Some(id) = v["id"].as_str() {
                 ids.push(id.to_owned());
@@ -575,8 +571,7 @@ fn line(s: &State, t: &Tokens, v: &Value, done: bool) -> El {
     let selected = s.board.selected.as_deref() == Some(id);
     let error = v["error"].as_str().filter(|x| !x.trim().is_empty());
     let (right, label) = if done {
-        let at = v["done_at"].as_f64().or_else(|| v["updated"].as_f64()).unwrap_or(0.0);
-        let date = day_label(at);
+        let date = day_label(done_at(v));
         let label = if date.is_empty() { format!("{title}, {id}, done") } else { format!("{title}, {id}, done {date}") };
         (date, label)
     } else {
@@ -633,17 +628,25 @@ fn progress_column(s: &State, k: &Kit, t: &Tokens, rows: &[&Value]) -> El {
 }
 
 fn done_column(s: &State, t: &Tokens, rows: &[&Value]) -> El {
-    let mut c = col().child(group_head("done", "Done", rows.len(), t));
-    if rows.is_empty() { c = c.child(empty_line("done", "Nothing is done yet", t)); }
-    c = c.children(done_slice(rows, s.board.show_all_done).into_iter().map(|v| line(s, t, v, true)));
-    if !s.board.show_all_done && rows.len() > DONE_PAGE {
-        c = c.child(row().key("board-show-all").h(34.0).center_y().role("button").label("Show all done tickets")
-            .child(text(format!("Show all {}", rows.len())).font(META).color(t.muted).group_color(t.text))
+    let (recent, archived) = split_done(rows, crate::fmt::now());
+    let mut c = col().child(group_head("done", "Done", recent.len(), t));
+    if recent.is_empty() {
+        c = c.child(empty_line("done", if archived.is_empty() { "Nothing is done yet" } else { "Nothing was done in the last day" }, t));
+    }
+    c = c.children(recent.iter().map(|v| line(s, t, v, true)));
+    if !archived.is_empty() {
+        let open = s.board.show_archived;
+        c = c.child(row().key("board-archived").mt(12.0).h(34.0).gap(8.0).center_y().role("button").expanded(open)
+            .label(format!("Archived, {} tickets", archived.len()))
+            .child(text("Archived").font(META_MED).color(t.muted).group_color(t.text))
+            .child(text(archived.len().to_string()).font(META).color(t.muted))
+            .child(ic::disclosure(open, t.muted))
             .hover_group()
             .on_press(|s: &mut State, tx: &mut Tx| {
-                toggle_show_all(s);
+                toggle_archived(s);
                 tx.focus("board-list", tx.by_keys());
             }));
+        if open { c = c.children(archived.iter().map(|v| line(s, t, v, true))); }
     }
     column("done", 0.9, c, t)
 }
@@ -844,45 +847,41 @@ mod tests {
         assert_eq!(path(true, Some("p1")), "/api/ticket");
     }
 
-    #[test]
-    fn done_shows_the_latest_few_until_show_all() {
-        let f = fixture();
-        let mut list = f["tickets"].as_array().unwrap().clone();
-        for i in 0..25 {
-            list.push(json!({
-                "id": format!("GEN-{}", 100 + i), "title": format!("Done {i}"), "project_id": null, "project_name": null,
-                "status": "done", "needs_you": null, "now": "", "checks": {"done": 1, "total": 1},
-                "session": null, "worktree": null, "branch": null, "plan": null, "agent": null, "model": null,
-                "effort": null, "run_in": "checkout", "created": 1798000000.0 + i as f64,
-                "updated": 1798900000.0 + i as f64, "done_at": 1798900000.0 + i as f64, "revision": "r", "error": null
-            }));
-        }
-        let c = columns(&list, true, None, is_busy);
-        assert!(c.done.len() > DONE_PAGE);
-        let limited = done_slice(&c.done, false);
-        assert_eq!(limited.len(), DONE_PAGE);
-        assert_eq!(limited[0]["id"], "GEN-124");
-        assert_eq!(limited[4]["id"], "GEN-120");
-        assert_eq!(done_slice(&c.done, true).len(), c.done.len());
+    fn done_ticket(id: &str, done_at: Value, updated: f64) -> Value {
+        json!({
+            "id": id, "title": format!("Title of {id}"), "project_id": null, "project_name": null,
+            "status": "done", "needs_you": null, "now": "", "checks": {"done": 1, "total": 1},
+            "session": null, "worktree": null, "branch": null, "plan": null, "agent": null, "model": null,
+            "effort": null, "run_in": "checkout", "created": 1.0, "updated": updated, "done_at": done_at, "revision": "r", "error": null
+        })
     }
 
     #[test]
-    fn done_column_counts_all_tickets_and_puts_show_all_after_the_last_row() {
+    fn a_done_ticket_is_archived_a_day_after_it_was_done() {
+        let now = 1_000_000.0;
+        let list = [
+            done_ticket("OLD", json!(now - 86_400.0), now),
+            done_ticket("NEW", json!(now - 86_399.0), now),
+            done_ticket("HAND-OLD", Value::Null, now - 90_000.0),
+            done_ticket("HAND-NEW", Value::Null, now - 60.0),
+        ];
+        let c = columns(&list, true, None, is_busy);
+        let (recent, archived) = split_done(&c.done, now);
+        assert_eq!(ids(recent), ["HAND-NEW", "NEW"]);
+        assert_eq!(ids(archived), ["OLD", "HAND-OLD"], "a later edit does not bring a ticket back");
+    }
+
+    #[test]
+    fn archived_tickets_open_under_done() {
+        let now = crate::fmt::now();
         let list: Vec<Value> = (0..24)
-            .map(|i| {
-                json!({
-                    "id": format!("DONE-{i}"), "title": format!("Done item {i}"), "project_id": null, "project_name": null,
-                    "status": "done", "needs_you": null, "now": "", "checks": {"done": 1, "total": 1},
-                    "session": null, "worktree": null, "branch": null, "plan": null, "agent": null, "model": null,
-                    "effort": null, "run_in": "checkout", "created": 1798000000.0 + i as f64,
-                    "updated": 1798900000.0 + i as f64, "done_at": 1798900000.0 + i as f64, "revision": "r", "error": null
-                })
-            })
+            .map(|i| done_ticket(&format!("T-{i}"), json!(now - if i < 7 { 60.0 } else { 200_000.0 } - i as f64), now))
             .collect();
         let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
         let mut s = State::new(app.handle());
         s.board.all = true;
         s.board.list = Some(list);
+        s.layout.ensure_board(true);
         let mut rt = rune::Runtime::new(s, |s, _: &mut rune::Cx<State>| {
             let t = crate::theme::tokens(true);
             let k = crate::theme::kit(true);
@@ -890,23 +889,22 @@ mod tests {
             page(s, k, t, 900.0, 700.0, &mut layer)
         }, (900.0, 700.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
+        let cards = |rt: &rune::Runtime<State>| -> Vec<f32> {
+            rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("board-card-"))).map(|e| e.rect[1]).collect()
+        };
+        let closed = cards(&rt);
+        assert_eq!(closed.len(), 7, "Done shows all of the last day and nothing older");
+        assert_eq!(ordered_ids(&rt.state).len(), 7, "the arrow keys skip a closed archive");
         let elements = rt.elements();
-        assert!(
-            elements.iter().any(|e| e.text.as_deref() == Some("24")),
-            "Done's count is all 24 tickets, not the visible few"
-        );
-        let cards: Vec<_> = elements
-            .iter()
-            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("board-card-")))
-            .collect();
-        assert_eq!(cards.len(), DONE_PAGE, "Done shows the latest rows");
-        assert!(elements.iter().any(|e| e.text.as_deref() == Some("Show all 24")));
-        let show = elements
-            .iter()
-            .find(|e| e.key.as_deref() == Some("board-show-all"))
-            .expect("Show all is drawn");
-        let last_y = cards.iter().map(|e| e.rect[1]).fold(f32::NEG_INFINITY, f32::max);
-        assert!(show.rect[1] > last_y, "Show all sits after the last Done row: show={:?} last_y={last_y}", show.rect);
+        let count = |words: &str| elements.iter().any(|e| e.text.as_deref() == Some(words));
+        assert!(count("7") && count("17"), "Done and Archived carry their own counts");
+        let row = elements.iter().find(|e| e.key.as_deref() == Some("board-archived")).expect("Archived is drawn");
+        assert!(closed.iter().all(|y| *y < row.rect[1]), "Archived sits after the last Done row");
+
+        rt.update(|s, _| toggle_archived(s));
+        rt.frame(0.1);
+        assert!(cards(&rt).len() > 7, "the archive opens in place");
+        assert_eq!(ordered_ids(&rt.state).len(), 24);
     }
 
     #[test]

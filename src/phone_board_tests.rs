@@ -87,6 +87,29 @@ fn back_button_and_left_edge_swipe_leave_the_ticket_for_the_board() {
 }
 
 #[test]
+fn done_tickets_older_than_a_day_are_under_archived() {
+    let mut s = state();
+    s.board.panel.open = false;
+    let now = crate::fmt::now();
+    let ticket = |id: &str, age: f64| json!({
+        "id": id, "title": id, "project_id": "p", "project_name": "nexus", "status": "done", "needs_you": null,
+        "checks": {"done": 0, "total": 0}, "session": null, "updated": now, "done_at": now - age, "error": null
+    });
+    s.board.list = Some(vec![ticket("NEX-8", 3600.0), ticket("NEX-9", 200_000.0)]);
+    let mut rt = rune::Runtime::new(s, |s, cx| crate::phone_ui::view(s, cx, false), (390.0, 844.0), rune::Env::new(false, 1.0));
+    frames(&mut rt, 20);
+    let drawn = |rt: &Rt, words: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(words));
+    assert!(drawn(&rt, "NEX-8") && !drawn(&rt, "NEX-9"), "only the last day is under Done");
+    let r = key_rect(&rt, "b-archived");
+    let p = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.touch(1, TouchPhase::Started, p.0, p.1, rt.clock());
+    rt.frame(DT);
+    rt.touch(1, TouchPhase::Ended, p.0, p.1, rt.clock());
+    settle(&mut rt);
+    assert!(drawn(&rt, "NEX-9"), "a tap opens the archive");
+}
+
+#[test]
 fn the_answer_area_moves_with_the_keyboard() {
     let mut rt = rune::Runtime::new(state(), |s, cx| crate::phone_ui::view(s, cx, false), (390.0, 844.0), rune::Env::new(false, 1.0));
     frames(&mut rt, 20);

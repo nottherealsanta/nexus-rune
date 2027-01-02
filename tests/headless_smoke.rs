@@ -2913,8 +2913,8 @@ fn run_client_at(name: &str, size: &str, session: Option<&str>, script: Option<&
     Run { elements, log, stderr }
 }
 
-/// The ticket board fixture (`interface/scenarios/tickets.json`), plus extra Done tickets so the
-/// 20-item limit and Show all are visible in screenshots.
+/// The ticket board fixture (`interface/scenarios/tickets.json`), plus extra Done tickets: three of
+/// each project from the last day, the others archived.
 const NEX_DONE_TITLES: [&str; 25] = [
     "Collapse duplicate session events before storing them",
     "Keep the composer draft when switching projects",
@@ -2979,20 +2979,22 @@ fn board_body(path: &str, d: &Deleted) -> Option<String> {
         )
         .unwrap();
         let mut list = fixture["tickets"].as_array().unwrap().clone();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
         for i in 0..25 {
+            let done = now - if i < 3 { 3600.0 } else { 200_000.0 } - 600.0 * i as f64;
             list.push(json!({
                 "id": format!("GEN-{}", 100 + i), "title": GEN_DONE_TITLES[i], "project_id": null, "project_name": null,
                 "status": "done", "needs_you": null, "now": "Merged and documented.", "checks": {"done": 1, "total": 1},
                 "session": null, "worktree": null, "branch": null, "plan": null, "agent": null, "model": null,
                 "effort": null, "run_in": "checkout", "created": 1798000000.0 + i as f64,
-                "updated": 1798900000.0 + i as f64, "done_at": 1798900000.0 + i as f64, "revision": "r", "error": null
+                "updated": done, "done_at": done, "revision": "r", "error": null
             }));
             list.push(json!({
                 "id": format!("NEX-{}", 200 + i), "title": NEX_DONE_TITLES[i], "project_id": "p1", "project_name": "nexus",
                 "status": "done", "needs_you": null, "now": "Merged and documented.", "checks": {"done": 1, "total": 1},
                 "session": null, "worktree": null, "branch": null, "plan": null, "agent": null, "model": null,
                 "effort": null, "run_in": "checkout", "created": 1798000000.0 + i as f64,
-                "updated": 1798900100.0 + i as f64, "done_at": 1798900100.0 + i as f64, "revision": "r", "error": null
+                "updated": done + 60.0, "done_at": done + 60.0, "revision": "r", "error": null
             }));
         }
         if let Some(project) = path
@@ -3080,6 +3082,18 @@ fn board_shows_tickets_and_captures_the_screenshots() {
                     && y("board-card-NEX-2") < y("board-card-NEX-5"),
                 "{project_name}: needs-you order wrong"
             );
+
+            assert!(r.keyed("board-card-NEX-202") && !r.keyed("board-card-NEX-203"), "{project_name}: Done is the last day only");
+            let archive_name = format!("board-archive-{tag}-{theme}");
+            let archive = run_client_at(
+                &archive_name,
+                size,
+                Some("s1"),
+                Some(r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":2.2,"type":"tap","key":"board-archived"}]"#),
+                "3.2",
+                fake_core(board_body),
+            );
+            assert!(archive.keyed("board-card-NEX-202") && archive.keyed("board-card-NEX-203"), "{archive_name}: {:?}", archive.texts());
 
             let all_name = format!("board-all-{tag}-{theme}");
             let a = run_client_at(
