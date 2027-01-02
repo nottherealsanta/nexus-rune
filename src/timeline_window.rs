@@ -91,6 +91,11 @@ pub fn with_live(settled: Rc<Vec<Entry>>, live: Vec<Row>, space: impl Fn(Option<
     }
     let mut entries = Vec::with_capacity(settled.len() + live.len());
     entries.extend(settled.iter().cloned());
+    if let Some(last) = entries.last_mut()
+        && let Some(row) = crate::rows::followed_tail(&last.row)
+    {
+        last.row = Rc::new(row);
+    }
     for row in live {
         let gap = space(entries.last().map(|e| &*e.row), &row);
         let first = entries.is_empty();

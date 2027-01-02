@@ -830,7 +830,8 @@ fn build_inner(model: &Model, v: &View, name_fn: &dyn Fn(&str) -> String, folded
 fn append_live(model: &Model, v: &View, sid: &str, waiting_calls: &HashSet<&str>, flat: &mut Vec<Row>) {
     if let Some(st) = model.streaming.get(sid) {
         if !st.reasoning.trim().is_empty() {
-            flat.push(Row::Thought(Thought { key: format!("stream-r:{sid}"), text: st.reasoning.clone(), running: true }));
+            // Reply text ends the thought, so the group above it folds before the message is stored.
+            flat.push(Row::Thought(Thought { key: format!("stream-r:{sid}"), text: st.reasoning.clone(), running: st.text.is_empty() }));
         }
         if !st.text.is_empty() { flat.push(Row::Text { key: format!("stream-t:{sid}"), text: st.text.clone(), live: true }); }
         for (id, name, args) in &st.tools {
@@ -998,6 +999,23 @@ pub fn diff_counts(name: &str, args: &str, diff: Option<&str>) -> Option<(usize,
     let old = v.get("old_string").or_else(|| v.get("old")).and_then(Value::as_str).unwrap_or_default();
     let new = v.get("new_string").or_else(|| v.get("new")).and_then(Value::as_str).unwrap_or_default();
     if old.is_empty() && new.is_empty() { None } else { Some((detail_lines_count(new), detail_lines_count(old))) }
+}
+
+/// The last group of a busy timeline counts as running; once a live row other than a tool or
+/// thought follows it, only its own members decide. `None` when the row stays as it is.
+pub fn followed_tail(row: &Row) -> Option<Row> {
+    let Row::Activity { items, running: true, .. } = row else { return None };
+    let active = items.iter().any(|i| match i {
+        Item::Thought(t) => t.running,
+        Item::Tool(t) => t.state == ToolState::Running || t.state == ToolState::Waiting,
+    });
+    if active { return None; }
+    let mut row = row.clone();
+    if let Row::Activity { running, summary, items, .. } = &mut row {
+        *running = false;
+        *summary = activity_summary(items);
+    }
+    Some(row)
 }
 
 /// Runs of tool calls and thoughts become one activity row; a run of only thoughts stays as thought rows.
@@ -1317,6 +1335,44 @@ mod tests {
         let Row::Activity { summary, running, .. } = &rows[1] else { panic!() };
         assert!(running);
         assert_eq!(summary, "Working");
+    }
+
+    #[test]
+    fn a_group_settles_as_soon_as_reply_text_streams_below_it() {
+        let fresh = || model_with(json!([
+            {"id": "u1", "seq": 1, "role": "user", "created": 100.0, "parts": [{"type": "text", "text": "hi"}]},
+            {"id": "a1", "seq": 2, "role": "assistant", "created": 101.0, "parts": [call("c1", "read", json!({"path": "x"}))]},
+            {"id": "t1", "seq": 3, "role": "tool", "created": 102.0, "parts": [{"type": "tool_result", "call_id": "c1", "output": "ok", "is_error": false}]},
+        ]), true);
+        let mut m = fresh();
+        let name = |r: &str| r.to_owned();
+        let first_group = |m: &Model| {
+            let rows = build(m, m.view.as_ref().unwrap(), &name, &HashSet::new(), "24h");
+            let Row::Activity { summary, running, .. } = &rows[1] else { panic!() };
+            (summary.clone(), *running)
+        };
+        // The phone appends live text to cached settled rows instead of regrouping them.
+        let phone_group = |m: &Model| {
+            use crate::timeline_window::{Entry, with_live};
+            let v = m.view.as_ref().unwrap();
+            let entries = |rows: Vec<Row>| rows.into_iter().map(|r| Entry::new(r, 0.0, false)).collect::<Vec<_>>();
+            let settled = std::rc::Rc::new(entries(settled_at(m, v, &name, &HashSet::new(), "24h", 0.0)));
+            let all = with_live(settled, live_at(m, v), |_, _| 0.0, || entries(build(m, v, &name, &HashSet::new(), "24h")));
+            let Row::Activity { summary, running, .. } = &*all[1].row else { panic!() };
+            (summary.clone(), *running)
+        };
+        assert_eq!(phone_group(&m), ("Working".to_owned(), true));
+        let mut plain = fresh();
+        plain.apply(&json!({"id": null, "type": "text_delta", "session_id": "s", "data": {"text": "It worked"}}));
+        assert_eq!(phone_group(&plain), ("1 read".to_owned(), false));
+
+        m.apply(&json!({"id": null, "type": "reasoning_delta", "session_id": "s", "data": {"text": "thinking"}}));
+        assert_eq!(first_group(&m), ("Working".to_owned(), true));
+        m.apply(&json!({"id": null, "type": "text_delta", "session_id": "s", "data": {"text": "It worked"}}));
+        assert_eq!(first_group(&m), ("1 read, 1 thought".to_owned(), false));
+        assert_eq!(phone_group(&m), first_group(&m));
+        m.apply(&json!({"id": null, "type": "tool_call_started", "session_id": "s", "data": {"id": "c2", "name": "bash"}}));
+        assert!(!first_group(&m).1, "the next group does not reopen it");
     }
 
     #[test]
