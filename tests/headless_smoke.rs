@@ -1087,6 +1087,82 @@ fn resources_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+/// The resources fixture plus shared data for the viewed session's tree, newest first.
+fn shared_body(path: &str, d: &Deleted) -> Option<String> {
+    let clean = path.split('?').next().unwrap_or(path);
+    if clean.ends_with("/shared") {
+        if clean == "/api/session/s1/shared" {
+            let now = recent_wall(0.0);
+            let long_name = "long_shared_value_name_that_must_truncate_in_the_narrowest_popover";
+            return Some(serde_json::json!({
+                "root": "s1", "bytes": 6109, "max_bytes": 1000000,
+                "entries": [
+                    {"name":"count","type":"int","size":null,"bytes":5,"writer":"s2","written":now-10.0,"preview":"42"},
+                    {"name":"rows","type":"list","size":42,"bytes":900,"writer":"s1","written":now-180.0,"preview":"[1, 2, 3]"},
+                    {"name":long_name,"type":"str","size":1204,"bytes":1204,"writer":"s2","written":now-3600.0,
+                     "preview":"# Notes **not markdown** [link](https://example.com) — a long preview that must wrap inside the details panel without widening or overflowing the narrowest popover."},
+                    {"name":"huge_history","type":"list","size":1000,"bytes":4000,"writer":"s1","written":now-7200.0,"preview":"[...]"}
+                ]
+            }).to_string());
+        }
+        return Some(serde_json::json!({"root":"","bytes":0,"max_bytes":0,"entries":[]}).to_string());
+    }
+    if clean == "/api/kernel" {
+        return Some(serde_json::json!([
+            {"id":"k1","created_by":"s1","users":["s1"],"busy":false,"cell_count":2,"created":1.0,
+             "variables":[{"name":"x","type":"int","repr":"1"}]},
+            {"id":"k2","created_by":"s2","users":["s2"],"busy":false,"cell_count":1,"created":2.0,"variables":[]}
+        ]).to_string());
+    }
+    resources_body(path, d)
+}
+
+fn shared_empty_body(path: &str, d: &Deleted) -> Option<String> {
+    if path.split('?').next().is_some_and(|p| p.ends_with("/shared")) {
+        return Some(serde_json::json!({"root":"s1","bytes":0,"max_bytes":1000000,"entries":[]}).to_string());
+    }
+    resources_body(path, d)
+}
+
+/// s1's shared answer arrives late, after the viewed session has moved to s2.
+fn shared_stale_body(path: &str, d: &Deleted) -> Option<String> {
+    let clean = path.split('?').next().unwrap_or(path);
+    if clean == "/api/session/s1/shared" {
+        thread::sleep(std::time::Duration::from_millis(3000));
+        let now = recent_wall(0.0);
+        return Some(serde_json::json!({
+            "root": "s1", "bytes": 10, "max_bytes": 1000000,
+            "entries": [{"name":"stale_value","type":"int","size":null,"bytes":10,"writer":"s1","written":now,"preview":"1"}]
+        }).to_string());
+    }
+    if clean == "/api/session/s2/shared" {
+        let now = recent_wall(0.0);
+        return Some(serde_json::json!({
+            "root": "s2", "bytes": 20, "max_bytes": 1000000,
+            "entries": [{"name":"fresh_value","type":"int","size":null,"bytes":20,"writer":"s2","written":now,"preview":"2"}]
+        }).to_string());
+    }
+    if clean == "/api/snapshot" {
+        return Some(format!(
+            r#"{{"watermark":{{"generation":"log_smoke","head":1,"head_cursor":"log_smoke:1","floor":0}},
+                "projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}}],
+                "sessions":[{SESSION},{{"id":"s2","project_id":"p1","title":"Scout child","agent":"scout","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":41.0,"updated":49.0,"archived":false,"directory":"/tmp/nexus-rune-smoke"}}],"running":[],"approvals":[],"questions":[]}}"#));
+    }
+    if clean == "/api/kernel" {
+        return Some(serde_json::json!([
+            {"id":"k1","created_by":"s1","users":["s1"],"busy":false,"cell_count":1,"created":1.0,"variables":[]},
+            {"id":"k2","created_by":"s2","users":["s2"],"busy":false,"cell_count":1,"created":2.0,"variables":[]}
+        ]).to_string());
+    }
+    if clean == "/api/session/s2/open" {
+        return Some(serde_json::json!({
+            "session":{"id":"s2","project_id":"p1","title":"Scout child","agent":"scout","model":"copilot/gpt-6-luna","status":"idle","revision":1,"created":41.0,"updated":49.0,"archived":false,"directory":"/tmp/nexus-rune-smoke"},
+            "messages":[],"messages_more":false,"turns":[],"starting":null
+        }).to_string());
+    }
+    resources_body(path, d)
+}
+
 /// The resources modal with every state in one place: a busy and an idle kernel, a running, a
 /// finished and a failed shell, a working and an idle subagent, and two browser tabs.
 fn activity_resources_body(path: &str, d: &Deleted) -> Option<String> {
@@ -2735,7 +2811,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
     /* let (url, log) = fake_core(if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-modal-") { manager_modal_body } else if name.starts_with("manager-menu-last") { manager_menu_last_body } else if name.starts_with("manager-reduced-working") { manager_reduced_working_body } else if name.starts_with("manager-reduced") { manager_reduced_body } else if name.starts_with("manager-working") { manager_working_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body }); */
-    let (url, log) = fake_core_named(name, if name.starts_with("waits-") { waits_body } else if name.starts_with("failgroup-") { failed_working_body } else if name.starts_with("rail-dense") { rail_dense_body } else if name.starts_with("sidebarsec-") { sidebar_section_body } else if name.starts_with("link-folder-") { link_folder_body } else if name.starts_with("subagentsec-") { subagent_section_body } else if name.starts_with("wake-elsewhere-") { wake_elsewhere_body } else if name.starts_with("wake-error-") { wake_error_body } else if name.starts_with("wake-") { wake_body } else if name.starts_with("automation-approval-") { automation_approval_body } else if name.starts_with("pwa-settings-") { pwa_settings_body } else if name.starts_with("phone-refresh") { phone_refresh_body } else if name.starts_with("phone-design-") { phone_design_body } else if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-system") { link_system_body } else if name.starts_with("link-fail") { link_fail_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-modal-") { manager_modal_body } else if name.starts_with("manager-menu-last") { manager_menu_last_body } else if name.starts_with("manager-reduced-working") { manager_reduced_working_body } else if name.starts_with("manager-reduced") { manager_reduced_body } else if name.starts_with("manager-working") { manager_working_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core_named(name, if name.starts_with("shared-stale") { shared_stale_body } else if name.starts_with("shared-empty") { shared_empty_body } else if name.starts_with("shared-") { shared_body } else if name.starts_with("waits-") { waits_body } else if name.starts_with("failgroup-") { failed_working_body } else if name.starts_with("rail-dense") { rail_dense_body } else if name.starts_with("sidebarsec-") { sidebar_section_body } else if name.starts_with("link-folder-") { link_folder_body } else if name.starts_with("subagentsec-") { subagent_section_body } else if name.starts_with("wake-elsewhere-") { wake_elsewhere_body } else if name.starts_with("wake-error-") { wake_error_body } else if name.starts_with("wake-") { wake_body } else if name.starts_with("automation-approval-") { automation_approval_body } else if name.starts_with("pwa-settings-") { pwa_settings_body } else if name.starts_with("phone-refresh") { phone_refresh_body } else if name.starts_with("phone-design-") { phone_design_body } else if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-system") { link_system_body } else if name.starts_with("link-fail") { link_fail_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-modal-") { manager_modal_body } else if name.starts_with("manager-menu-last") { manager_menu_last_body } else if name.starts_with("manager-reduced-working") { manager_reduced_working_body } else if name.starts_with("manager-reduced") { manager_reduced_body } else if name.starts_with("manager-working") { manager_working_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     run_client_at(name, size, session, script, at, (url, log))
 }
 
@@ -4951,6 +5027,150 @@ fn the_resources_command_lists_kernels_shells_and_browser_tabs_together() {
     assert!(r.texts().iter().any(|x| x.starts_with("Kernels (1)")), "{:?}", r.texts());
     assert!(r.texts().iter().any(|x| x.starts_with("Background shells (1 live, 2 kept)")), "{:?}", r.texts());
     assert!(r.texts().iter().any(|x| x.starts_with("Browser tabs (2)")), "{:?}", r.texts());
+}
+
+const LONG_SHARED: &str = "long_shared_value_name_that_must_truncate_in_the_narrowest_popover";
+
+#[test]
+fn shared_data_appears_under_kernels_in_the_popover_and_the_dialog() {
+    let pop = run_client("shared-popover", "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-resources"}]"#), "3.5");
+    assert!(pop.keyed("resources-shared-head"), "the shared data head is missing: {:?}", pop.texts());
+    for name in ["count", "rows", LONG_SHARED, "huge_history"] {
+        assert!(pop.keyed(&format!("resource-shared-{name}")), "missing shared row {name}: {:?}", pop.texts());
+    }
+    let t = pop.texts();
+    assert!(t.contains(&"Shared data (4)"), "{t:?}");
+    assert!(t.iter().any(|x| x.contains("list, 42 items")), "{t:?}");
+    assert!(t.iter().any(|x| x.contains("str, 1,204 characters")), "{t:?}");
+    assert!(t.iter().any(|x| x.contains("int") && x.contains("Scout child")), "{t:?}");
+    assert!(t.iter().any(|x| x.contains("list, 1,000 items")), "{t:?}");
+    assert_eq!(element(&pop, "location-resources-text")["text"], "2", "the chip count stays the kernels, not kernels plus shared data");
+    assert!(t.iter().any(|x| x.starts_with("Kernels · 2")), "the popover title stays the kernels: {t:?}");
+    assert!(rect(&pop, "resource-kernel-k1")[1] < rect(&pop, "resource-kernel-k2")[1]);
+    assert!(rect(&pop, "resource-kernel-k2")[1] < rect(&pop, "resources-shared-head")[1], "shared data is not under the kernels");
+    assert!(rect(&pop, "resources-shared-head")[1] < rect(&pop, "resource-shared-count")[1]);
+    assert!(rect(&pop, "resource-shared-count")[1] < rect(&pop, "resource-shared-rows")[1], "shared rows are not newest first");
+
+    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/resources"},{"t":2.0,"type":"key","name":"Enter"}]"#;
+    let dlg = run_client("shared-dialog", "1200x800", Some("s1"), Some(script), "3.5");
+    assert!(dlg.keyed("resources-shared-head"), "the dialog has no shared data head: {:?}", dlg.texts());
+    assert!(dlg.keyed("resource-shared-count") && dlg.keyed("resource-shared-rows"));
+    assert!(dlg.texts().contains(&"Shared data (4)"), "{:?}", dlg.texts());
+    assert!(rect(&dlg, "resources-kernels-head")[1] < rect(&dlg, "resource-kernel-k1")[1]);
+    assert!(rect(&dlg, "resource-kernel-k2")[1] < rect(&dlg, "resources-shared-head")[1]);
+    assert!(rect(&dlg, "resource-shared-huge_history")[1] < rect(&dlg, "resources-shells-head")[1], "shared data is not between kernels and shells");
+    assert!(rect(&dlg, "resources-shells-head")[1] < rect(&dlg, "resource-job-j1")[1]);
+    assert!(rect(&dlg, "resource-job-j2")[1] < rect(&dlg, "resources-tabs-head")[1], "shells stayed above tabs");
+}
+
+#[test]
+fn shared_details_link_the_writer_and_show_the_preview_as_raw_text() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"location-resources"},{"t":2.6,"type":"tap","key":"resource-shared-rows"}]"#;
+    let pop = run_client("shared-details", "1200x800", Some("s1"), Some(script), "3.8");
+    assert!(pop.keyed("resource-shared-detail-head"), "shared details did not open: {:?}", pop.texts());
+    assert!(pop.keyed("resource-shared-writer-s1"), "the writer is not a session link");
+    let t = pop.texts();
+    for label in ["Writer", "Written", "Size", "Preview"] {
+        assert!(t.contains(&label), "missing {label}: {t:?}");
+    }
+    assert!(t.iter().any(|x| x.starts_with("900 bytes")), "the size in bytes is missing: {t:?}");
+    assert!(!pop.keyed("resource-kernel-delete"), "shared details offer a delete");
+
+    let script = r#"[{"t":2.0,"type":"tap","key":"location-resources"},{"t":2.6,"type":"tap","key":"resource-shared-long_shared_value_name_that_must_truncate_in_the_narrowest_popover"}]"#;
+    let raw = run_client("shared-preview", "1200x800", Some("s1"), Some(script), "3.8");
+    assert!(raw.keyed("resource-shared-writer-s2"), "the writer session link is missing");
+    assert!(raw.texts().contains(&"Scout child"), "{:?}", raw.texts());
+    assert!(raw.texts().iter().any(|x| x.starts_with("# Notes **not markdown** [link](https://example.com)")),
+        "the preview is not shown as plain text: {:?}", raw.texts());
+    assert!(!raw.texts().contains(&"Notes"), "the preview was rendered as markdown");
+    assert!(raw.texts().contains(&"1,204 bytes"), "{:?}", raw.texts());
+}
+
+#[test]
+fn no_shared_data_or_a_404_leaves_the_resources_views_as_before() {
+    for prefix in ["shared-empty", "resource-noshared"] {
+        let pop = run_client(&format!("{prefix}-pop"), "1200x800", Some("s1"), Some(r#"[{"t":2.0,"type":"tap","key":"location-resources"}]"#), "3.2");
+        assert!(pop.keyed("resource-kernel-k1"), "{prefix}: the kernel row disappeared");
+        assert!(!pop.keyed("resources-shared-head"), "{prefix}: an empty shared data head was drawn");
+        assert!(!pop.texts().iter().any(|x| x.contains("Shared data")), "{prefix}: {:?}", pop.texts());
+        assert!(!pop.texts().iter().any(|x| x.to_lowercase().contains("could not refresh")), "{prefix}: a toast or error appeared");
+        assert_eq!(element(&pop, "location-resources-text")["text"], "1", "{prefix}: the chip count changed");
+
+        let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/resources"},{"t":2.0,"type":"key","name":"Enter"}]"#;
+        let dlg = run_client(&format!("{prefix}-dlg"), "1200x800", Some("s1"), Some(script), "3.2");
+        assert!(!dlg.keyed("resources-shared-head"), "{prefix}: the dialog drew an empty shared head");
+        assert!(!dlg.texts().iter().any(|x| x.contains("Shared data")), "{prefix}: {:?}", dlg.texts());
+        assert!(dlg.texts().contains(&"Kernels (1)"), "{prefix}: the kernel head changed: {:?}", dlg.texts());
+    }
+}
+
+#[test]
+fn shared_rows_join_keyboard_navigation_in_order_and_d_does_nothing_on_them() {
+    let script = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/resources"},{"t":2.0,"type":"key","name":"Enter"},
+        {"t":2.5,"type":"key","name":"Enter"},
+        {"t":3.0,"type":"key","name":"Down"},{"t":3.4,"type":"key","name":"Down"},
+        {"t":3.8,"type":"key","name":"Enter"},
+        {"t":4.2,"type":"key","name":"Down"},{"t":4.6,"type":"key","name":"Down"},
+        {"t":4.9,"type":"key","name":"Down"},{"t":5.2,"type":"key","name":"Down"},
+        {"t":5.6,"type":"key","name":"Enter"},
+        {"t":6.1,"type":"key","name":"Down"},{"t":6.5,"type":"key","name":"Down"},
+        {"t":7.0,"type":"key","name":"Enter"}]"#;
+    let r = run_client("shared-keyboard", "1200x800", Some("s1"), Some(script), "8.5");
+    assert!(r.log.iter().any(|l| l == "GET /api/kernel/k1"), "Enter did not open the kernel details: {:?}", r.log);
+    assert!(r.log.iter().any(|l| l == "GET /api/bash/j1"), "arrows/Enter did not reach the job and open its details: {:?}", r.log);
+    assert!(r.log.iter().any(|l| l.starts_with("GET /api/browser/tabs/tab1/screenshot")), "arrows/Enter did not reach the tab details: {:?}", r.log);
+    assert!(r.keyed("resource-tab-preview-tab1"), "the tab preview is not drawn: {:?}", r.texts());
+
+    let d = r#"[{"t":2.0,"type":"tap","key":"location-resources"},{"t":2.6,"type":"key","name":"Down"},{"t":2.9,"type":"key","name":"Down"},{"t":3.3,"type":"key","name":"d"}]"#;
+    let noop = run_client("shared-d", "1200x800", Some("s1"), Some(d), "4");
+    assert!(noop.keyed("resources-popover"), "d on a shared row closed the popover");
+    assert!(!noop.keyed("ok"), "d on a shared row opened the delete confirmation: {:?}", noop.texts());
+    assert!(!noop.log.iter().any(|l| l.starts_with("DELETE /api/kernel/")), "d on a shared row deleted a kernel: {:?}", noop.log);
+    assert!(noop.texts().iter().any(|x| x.contains("d delete kernel")), "the d hint should remain: {:?}", noop.texts());
+}
+
+#[test]
+fn shared_rows_keep_job_and_tab_details_on_their_own_rows() {
+    let jobs = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/resources"},{"t":2.0,"type":"key","name":"Enter"},{"t":2.6,"type":"scroll","x":700,"y":400,"dy":-600,"dur":0.2},{"t":3.4,"type":"tap","key":"resource-job-j1"}]"#;
+    let job = run_client("shared-job-details", "1200x800", Some("s1"), Some(jobs), "4.8");
+    assert!(job.log.iter().any(|l| l == "GET /api/bash/j1"), "the job row did not load its output: {:?}", job.log);
+    assert!(job.texts().iter().any(|t| t.contains("renders the activity modal")), "job output missing: {:?}", job.texts());
+    let tabs = r#"[{"t":1.2,"type":"tap","key":"composer"},{"t":1.5,"type":"type","text":"/resources"},{"t":2.0,"type":"key","name":"Enter"},{"t":2.6,"type":"scroll","x":700,"y":400,"dy":-600,"dur":0.2},{"t":3.4,"type":"tap","key":"resource-tab-tab1"}]"#;
+    let tab = run_client("shared-tab-details", "1200x800", Some("s1"), Some(tabs), "6");
+    assert!(tab.keyed("resource-tab-preview-tab1"), "the tab row did not open its preview: {:?}", tab.texts());
+    assert!(tab.texts().contains(&"https://example.com/"), "tab details missing: {:?}", tab.texts());
+}
+
+#[test]
+fn long_shared_data_fits_the_narrowest_popover() {
+    let script = r#"[{"t":2.0,"type":"tap","key":"location-resources"},{"t":2.7,"type":"tap","key":"resource-shared-long_shared_value_name_that_must_truncate_in_the_narrowest_popover"}]"#;
+    let r = run_client("shared-narrow", "720x800", Some("s1"), Some(script), "4.5");
+    let pop = rect(&r, "resources-popover");
+    assert!((pop[2] - 560.0).abs() < 1.0, "the popover is not at its narrowest 560 px width: {pop:?}");
+    assert!(pop[0] >= -0.5 && pop[0] + pop[2] <= 720.5, "the popover overflows the narrow window: {pop:?}");
+    let row = rect(&r, &format!("resource-shared-{LONG_SHARED}"));
+    assert!(row[0] >= pop[0] - 0.5 && row[0] + row[2] <= pop[0] + pop[2] + 0.5, "the shared row overflows the popover: row {row:?} pop {pop:?}");
+    let name = r.elements.iter().find(|e| e["text"].as_str() == Some(LONG_SHARED)).expect("the long name text");
+    let nr: Vec<f64> = name["rect"].as_array().unwrap().iter().map(|n| n.as_f64().unwrap()).collect();
+    assert!(nr[0] >= pop[0] - 0.5 && nr[0] + nr[2] <= pop[0] + pop[2] + 0.5, "the long name overflows: {nr:?} in {pop:?}");
+    assert!(r.keyed("resource-shared-detail-head"), "the long row's details did not open: {:?}", r.texts());
+    let preview = r.elements.iter().find(|e| e["text"].as_str().is_some_and(|t| t.starts_with("# Notes"))).expect("the preview text");
+    let pr: Vec<f64> = preview["rect"].as_array().unwrap().iter().map(|n| n.as_f64().unwrap()).collect();
+    assert!(pr[0] >= pop[0] - 0.5 && pr[0] + pr[2] <= pop[0] + pop[2] + 0.5, "the long preview overflows: {pr:?} in {pop:?}");
+    assert!(pr[3] > 18.0 && pr[3] <= 240.0, "the long preview did not wrap to a bounded height: {pr:?}");
+    let big = r.elements.iter().find(|e| e["text"].as_str().is_some_and(|t| t.contains("list, 1,000 items"))).expect("the 1,000 item size");
+    let br: Vec<f64> = big["rect"].as_array().unwrap().iter().map(|n| n.as_f64().unwrap()).collect();
+    assert!(br[0] >= pop[0] - 0.5 && br[0] + br[2] <= pop[0] + pop[2] + 0.5, "the 1,000-item size overflows: {br:?} in {pop:?}");
+}
+
+#[test]
+fn a_shared_answer_for_a_session_no_longer_selected_is_ignored() {
+    let script = r#"[{"t":1.8,"type":"tap","key":"s2"},{"t":2.4,"type":"tap","key":"location-resources"}]"#;
+    let r = run_client("shared-stale", "1200x800", Some("s1"), Some(script), "6");
+    assert!(r.keyed("resource-shared-fresh_value"), "the selected session's shared data is missing: {:?}", r.texts());
+    assert!(!r.keyed("resource-shared-stale_value"), "the previous session's late answer was shown: {:?}", r.texts());
+    let t = r.texts();
+    assert!(!t.iter().any(|x| x.contains("stale_value")), "stale shared data text leaked: {t:?}");
 }
 
 #[test]

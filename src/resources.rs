@@ -35,6 +35,19 @@ impl BrowserTab {
     }
 }
 
+/// One value an agent of the viewed session's tree shared with `share(name, value)`
+/// (`GET /api/session/{id}/shared`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SharedEntry {
+    pub name: String,
+    pub kind: String,
+    pub size: Option<u64>,
+    pub bytes: u64,
+    pub writer: String,
+    pub written: f64,
+    pub preview: String,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
     #[default]
@@ -64,6 +77,8 @@ const LIMIT: usize = 16 * 1024 * 1024;
 #[derive(Default)]
 pub struct Resources {
     pub kernels: Vec<Value>,
+    pub shared: Vec<SharedEntry>,
+    shared_for: Option<String>,
     pub jobs: Vec<Value>,
     pub tabs: Vec<BrowserTab>,
     pub loaded: bool,
@@ -87,6 +102,27 @@ pub struct Resources {
     inflight: HashSet<String>,
     shot_at: HashMap<String, f64>,
     last_load: Option<f64>,
+}
+
+pub fn parse_shared(v: &Value) -> Vec<SharedEntry> {
+    v["entries"].as_array().into_iter().flatten().filter_map(|e| {
+        let name = e.get("name").and_then(Value::as_str)?;
+        if name.is_empty() { return None; }
+        Some(SharedEntry {
+            name: name.to_owned(),
+            kind: e.get("type").and_then(Value::as_str).unwrap_or("").to_owned(),
+            size: e.get("size").and_then(Value::as_u64),
+            bytes: e.get("bytes").and_then(Value::as_u64).unwrap_or(0),
+            writer: e.get("writer").and_then(Value::as_str).unwrap_or("").to_owned(),
+            written: e.get("written").and_then(Value::as_f64).unwrap_or(0.0),
+            preview: e.get("preview").and_then(Value::as_str).unwrap_or("").to_owned(),
+        })
+    }).collect()
+}
+
+/// The viewed session's shared data; entries from a session no longer selected are not shown.
+pub fn view_shared(s: &State) -> &[SharedEntry] {
+    if s.resources.shared_for.as_deref() == s.model.selected() { &s.resources.shared } else { &[] }
 }
 
 pub fn parse_tabs(v: &Value) -> Vec<BrowserTab> {
@@ -243,24 +279,39 @@ pub fn counts(s: &State) -> (usize, usize, usize) {
     (view_kernels(s).len(), running, view_tabs(s).len())
 }
 
-/// The entry counts of the open section: kernels, jobs, tabs.
-pub fn lenses(s: &State) -> (usize, usize, usize) {
+/// The entry counts of the open section: kernels, shared data, jobs, tabs.
+pub fn lenses(s: &State) -> (usize, usize, usize, usize) {
     let k = if s.resources.kind.kernels() { view_kernels(s).len() } else { 0 };
+    let d = if s.resources.kind.kernels() { view_shared(s).len() } else { 0 };
     let j = if s.resources.kind.jobs() { view_jobs(s).len() } else { 0 };
     let t = if s.resources.kind.tabs() { view_tabs(s).len() } else { 0 };
-    (k, j, t)
+    (k, d, j, t)
 }
 
 pub fn total(s: &State) -> usize {
     if s.resources.kind.subagents() {
         return view_subagents(s).len();
     }
-    let (k, j, t) = lenses(s);
-    k + j + t
+    let (k, d, j, t) = lenses(s);
+    k + d + j + t
 }
 
 pub fn load(s: &mut State) {
     s.resources.last_load = Some(s.now);
+    let selected = s.model.selected().map(str::to_owned);
+    if s.resources.shared_for != selected {
+        s.resources.shared = Vec::new();
+        s.resources.shared_for = selected.clone();
+    }
+    if let Some(id) = selected {
+        let path = format!("/api/session/{}/shared", crate::panes::encode(&id));
+        net::send(&s.handle, "GET", path, None, move |s: &mut State, r, _| {
+            if s.model.selected() != Some(id.as_str()) { return; }
+            s.resources.shared = match r { Ok(v) => parse_shared(&v), Err(_) => Vec::new() };
+            clamp(s);
+            s.model.bump();
+        });
+    }
     net::send(&s.handle, "GET", "/api/kernel?summary=1", None, |s: &mut State, r, _| {
         match r {
             Ok(v) => { s.resources.kernels = v.as_array().cloned().unwrap_or_default(); s.resources.loaded = true; s.resources.error = None; }
@@ -336,9 +387,9 @@ pub fn toggle_expanded(s: &mut State, index: usize) {
             load_kernel_details(s, &id);
         }
     }
-    let (k, j, _) = lenses(s);
-    if index >= k && index < k + j {
-        if let Some(id) = view_jobs(s).get(index - k).and_then(|job| job.get("id")).and_then(Value::as_str).map(str::to_owned) {
+    let (k, d, j, _) = lenses(s);
+    if index >= k + d && index < k + d + j {
+        if let Some(id) = view_jobs(s).get(index - k - d).and_then(|job| job.get("id")).and_then(Value::as_str).map(str::to_owned) {
             load_job_output(s, &id, false);
         }
     }
@@ -398,11 +449,11 @@ pub fn job_output<'a>(s: &'a State, id: &str) -> Option<&'a Result<String, Strin
 
 /// The shell under the open details, and whether it is still running.
 fn expanded_job(s: &State) -> Option<(String, bool)> {
-    let (k, j, _) = lenses(s);
+    let (k, d, j, _) = lenses(s);
     let index = s.resources.expanded?;
-    if index < k || index >= k + j { return None; }
+    if index < k + d || index >= k + d + j { return None; }
     let jobs = view_jobs(s);
-    let job = jobs.get(index - k)?;
+    let job = jobs.get(index - k - d)?;
     Some((job.get("id").and_then(Value::as_str)?.to_owned(), job_active(job)))
 }
 
@@ -425,10 +476,10 @@ fn load_job_output(s: &mut State, id: &str, refresh: bool) {
 
 /// The browser tab under the expanded entry, when the expanded entry is a tab.
 pub fn preview_id(s: &State) -> Option<String> {
-    let (k, j, t) = lenses(s);
+    let (k, d, j, t) = lenses(s);
     let index = s.resources.expanded?;
-    if index < k + j || index >= k + j + t { return None; }
-    view_tabs(s).get(index - k - j).map(|x| x.id.clone())
+    if index < k + d + j || index >= k + d + j + t { return None; }
+    view_tabs(s).get(index - k - d - j).map(|x| x.id.clone())
 }
 
 pub fn shot<'a>(s: &'a State, id: &str) -> Option<&'a rune::Image> { s.resources.shots.get(id) }
@@ -436,19 +487,19 @@ pub fn shot_error<'a>(s: &'a State, id: &str) -> Option<&'a str> { s.resources.s
 
 /// The tab selected in the list, for `f`/`x`.
 pub fn selected_tab(s: &State) -> Option<String> {
-    let (k, j, t) = lenses(s);
+    let (k, d, j, t) = lenses(s);
     let i = s.resources.selected;
-    if i < k + j || i >= k + j + t { return None; }
-    view_tabs(s).get(i - k - j).map(|x| x.id.clone())
+    if i < k + d + j || i >= k + d + j + t { return None; }
+    view_tabs(s).get(i - k - d - j).map(|x| x.id.clone())
 }
 
 /// The shell selected in the list, for `s`.
 pub fn selected_job(s: &State) -> Option<(String, bool)> {
-    let (k, j, _) = lenses(s);
+    let (k, d, j, _) = lenses(s);
     let i = s.resources.selected;
-    if i < k || i >= k + j { return None; }
+    if i < k + d || i >= k + d + j { return None; }
     let jobs = view_jobs(s);
-    let job = jobs.get(i - k)?;
+    let job = jobs.get(i - k - d)?;
     Some((job.get("id").and_then(Value::as_str)?.to_owned(), job.get("status").and_then(Value::as_str) == Some("running")))
 }
 
