@@ -1,6 +1,6 @@
 //! The ticket board (`board.open`, plan 102): To do, In progress and Done for this project or all
 //! projects. The middle column holds Needs you over Working. Only a card that needs you is filled; To do
-//! and Done are lines. Clicking a ticket opens it in the panel (`board_panel.rs`). Look: Nexus Prime's DESIGN.md.
+//! and Done are lines. Clicking a ticket opens it over the board (`board_panel.rs`). Look: Nexus Prime's DESIGN.md.
 
 use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
@@ -37,7 +37,7 @@ pub struct Board {
     pub scope_open: bool,
     /// Tickets that need the user across all projects, for the rail entry.
     pub needs_count: usize,
-    /// The ticket panel at the right (`board_panel.rs`).
+    /// The ticket open over the board (`board_panel.rs`).
     pub panel: crate::board_panel::Panel,
     seq: u64,
 }
@@ -391,12 +391,8 @@ pub fn key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
                 (None, false) => ids.len() - 1,
             };
             let id = ids[next].clone();
-            s.board.selected = Some(id.clone());
-            if s.board.panel.open {
-                crate::board_panel::open_ticket(s, &id);
-            } else {
-                s.model.bump();
-            }
+            s.board.selected = Some(id);
+            s.model.bump();
             true
         }
         Key::Enter => {
@@ -474,12 +470,15 @@ pub(crate) fn subagents(s: &State, v: &Value) -> Option<(usize, usize)> {
 }
 
 /// Whether tickets of several projects are on screen.
-pub(crate) fn mixed(s: &State) -> bool { scope(s).0 }
+pub(crate) fn mixed(s: &State) -> bool {
+    let projects: std::collections::HashSet<_> = s.board.list.iter().flatten().map(|v| v["project_id"].as_str()).collect();
+    scope(s).0 && projects.len() > 1
+}
 
 fn open_card(s: &mut State, id: &str, tx: &mut Tx) {
     s.board.selected = Some(id.to_owned());
     crate::board_panel::open_ticket(s, id);
-    tx.focus("board-list", tx.by_keys());
+    tx.instant();
 }
 
 fn pressable(s: &State, id: &str, label: String, body: El) -> El {
@@ -495,7 +494,7 @@ fn pressable(s: &State, id: &str, label: String, body: El) -> El {
 }
 
 /// A ticket in progress. One that needs you is filled and says what it asks; one being worked on is an
-/// outline with its title, place and figures.
+/// outline that says where the work stands, with its place and figures.
 fn card(s: &State, k: &Kit, t: &Tokens, v: &Value) -> El {
     let id = v["id"].as_str().unwrap_or_default();
     let title = title_of(v);
@@ -524,7 +523,7 @@ fn card(s: &State, k: &Kit, t: &Tokens, v: &Value) -> El {
     let said = match (error, needs) {
         (Some(e), _) => Some((e.to_owned(), t.error)),
         (None, Some(n)) => Some((n["question"].as_str().filter(|q| !q.trim().is_empty()).unwrap_or("Waiting for you").to_owned(), t.text)),
-        (None, None) => None,
+        (None, None) => v["now"].as_str().map(str::trim).filter(|now| !now.is_empty()).map(|now| (now.to_owned(), t.secondary)),
     };
     let who = match needs {
         Some(n) => format!("{} · {}", kind_label(n["kind"].as_str().unwrap_or("")), id_text(v, mixed(s))),
@@ -563,7 +562,7 @@ fn card(s: &State, k: &Kit, t: &Tokens, v: &Value) -> El {
     let body = col().gap(3.0).px(13.0).py(11.0).radius(m::RADIUS_CARD)
         .border(1.0, if selected { t.secondary } else { t.border })
         .child(head)
-        .children(said.map(|(words, ink)| text(words).font(BASE).color(ink).wrap().max_lines(3).pl(23.0)))
+        .children(said.map(|(words, ink)| text(words).font(BASE).color(ink).wrap().max_lines(if needs.is_some() { 3 } else { 2 }).pl(23.0)))
         .child(foot);
     let body = if needs.is_some() { body.fill(t.panel) } else { body.hover_fill(t.hover) };
     pressable(s, id, label, body)
@@ -585,9 +584,9 @@ fn line(s: &State, t: &Tokens, v: &Value, done: bool) -> El {
     };
     let ink = if selected || !done { t.text } else { t.secondary };
     let mut body = col().py(8.0).gap(2.0).border_sides([0.0, 0.0, 1.0, 0.0], if selected { t.secondary } else { t.border })
-        .child(row().w_full().gap(12.0).center_y()
-            .child(text(title.to_owned()).font(BASE).color(ink).truncate().grow(1.0).shrink().min_w(0.0))
-            .child(text(right).font(META).color(t.muted)));
+        .child(row().w_full().gap(12.0).items_start()
+            .child(text(title.to_owned()).font(BASE).color(ink).wrap().max_lines(2).grow(1.0).shrink().min_w(0.0))
+            .child(el().h(20.0).center().child(text(right).font(META).color(t.muted))));
     if let Some(e) = error { body = body.child(text(e.to_owned()).font(META).color(t.error).wrap().max_lines(2)); }
     pressable(s, id, label, body.hover_fill(t.hover))
 }
@@ -617,9 +616,11 @@ fn todo_column(s: &State, t: &Tokens, rows: &[&Value]) -> El {
 }
 
 fn progress_column(s: &State, k: &Kit, t: &Tokens, rows: &[&Value]) -> El {
-    let (needs, working): (Vec<&Value>, Vec<&Value>) = rows.iter().partition(|v| needs_you(v).is_some());
+    let (needs, rest): (Vec<&Value>, Vec<&Value>) = rows.iter().partition(|v| needs_you(v).is_some());
+    // Begun, but no agent and no shell works on it now.
+    let (working, paused): (Vec<&Value>, Vec<&Value>) = rest.iter().partition(|v| working(s, v) || open_work(s, v).0 > 0);
     let mut c = col().gap(20.0);
-    for (key, label, rows) in [("needs", "Needs you", &needs), ("working", "Working", &working)] {
+    for (key, label, rows) in [("needs", "Needs you", &needs), ("working", "Working", &working), ("paused", "Paused", &paused)] {
         if rows.is_empty() { continue; }
         c = c.child(col().key(format!("board-group-{key}")).w_full()
             .child(group_head(key, label, rows.len(), t))
@@ -687,9 +688,8 @@ fn scope_switch(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
 }
 
 /// The Board centre view.
-pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>) -> El {
-    let beside = s.board.panel.open && w - crate::board_panel::PANEL_W >= 640.0;
-    let edge = if beside || w < 1000.0 { 28.0 } else { 40.0 };
+pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, window_w: f32, layer: &mut Vec<El>) -> El {
+    let edge = if w < 1000.0 { 28.0 } else { 40.0 };
     let note = |key: &str, words: String| el().w_full().grow(1.0).center()
         .child(text(words).font(BASE).color(t.muted).wrap().max_w(440.0).key(key.to_owned()));
     let mut body = col().w_full().grow(1.0).shrink().min_h(0.0).justify_start();
@@ -709,7 +709,7 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
                 .child(new_ticket_button("board-new-ticket", t))));
         } else {
             body = body.child(row().key("board-columns").w_full().grow(1.0).shrink().min_h(0.0)
-                .gap(if beside || w < 1000.0 { 28.0 } else { 44.0 }).px(edge).items_stretch()
+                .gap(if w < 1000.0 { 28.0 } else { 44.0 }).px(edge).items_stretch()
                 .child(todo_column(s, t, &c.todo))
                 .child(progress_column(s, k, t, &c.progress))
                 .child(done_column(s, t, &c.done)));
@@ -725,19 +725,13 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
     let main = col().key("board-main").grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).justify_start().child(header)
         .child(body.key("board-list").focusable(true).no_focus_ring()
             .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| key(s, ev, tx)));
-    let mut page = row().key("board-page").grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).items_stretch().fill(t.canvas)
+    let page = row().key("board-page").grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).items_stretch().fill(t.canvas)
         .on_layout_tx(|s: &mut State, [_, _, w, _], tx: &mut Tx| {
-            // The pane's width decides whether the ticket panel sits beside the columns or over them.
+            // The pane's width decides the board's margins.
             if (s.board_width - w).abs() > 0.5 { s.board_width = w; s.model.bump(); } else { tx.live_only(); }
         })
         .child(main);
-    if s.board.panel.open {
-        let panel = crate::board_panel::view(s, k, t, h, layer);
-        page = page.child(if beside { panel } else {
-            panel.absolute((w - crate::board_panel::PANEL_W).max(0.0), 0.0)
-                .shadow(10.0, 28.0, rune::Color::BLACK.alpha(0.28)).paint_order(1)
-        });
-    }
+    crate::board_panel::modal(s, k, t, window_w, layer);
     crate::board_panel::dialog(s, k, t, layer);
     page
 }

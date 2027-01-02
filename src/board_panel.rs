@@ -1,6 +1,6 @@
-//! The ticket panel (`plans/102-tickets.md`): the right-hand panel opened from the board. It shows
-//! the ticket, its question and answer box, the sections the reader needs, and the one main action
-//! (Start, Continue, Send answer, Accept / Send back or Open session).
+//! The ticket modal (`plans/102-tickets.md`), opened from the board: its state in one line, its question and
+//! answer box, what goes on and what it is about, and the one next step (Start, Continue, Send answer,
+//! Accept / Send back or Open session).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, atomic::AtomicBool};
@@ -16,7 +16,16 @@ use crate::net::{self, StreamMsg};
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META, META_MED, MONO};
 
-pub const PANEL_W: f32 = 440.0;
+const MODAL_W: f32 = 940.0;
+const MODAL_H: f32 = 740.0;
+const EDGE: f32 = 24.0;
+/// The background beside the story, where the window is wide enough for both.
+const SIDE_W: f32 = 310.0;
+const TWO_COLUMNS: f32 = 860.0;
+/// The log entries shown before "Show earlier".
+const LOG_PAGE: usize = 6;
+/// Where the work stands is read first.
+const NOW: TextStyle = TextStyle::new(15.0, 400.0).lh(23.0);
 const IMAGE_LIMIT: usize = 16 * 1024 * 1024;
 const TITLE: TextStyle = TextStyle::new(20.0, 700.0).lh(28.0);
 /// The question, over the answers.
@@ -41,6 +50,8 @@ pub struct Panel {
     pub comments: HashMap<String, TextEdit>,
     pub menu_open: bool,
     pub delete_confirm: bool,
+    /// Show the whole log, not only its latest entries.
+    pub log_all: bool,
     pub images: HashMap<(String, String), rune::Image>,
     pub image_requested: HashSet<(String, String)>,
     pub image_failed: HashSet<(String, String)>,
@@ -66,6 +77,7 @@ impl Default for Panel {
             comments: HashMap::new(),
             menu_open: false,
             delete_confirm: false,
+            log_all: false,
             images: HashMap::new(),
             image_requested: HashSet::new(),
             image_failed: HashSet::new(),
@@ -168,34 +180,20 @@ pub(crate) fn close(s: &mut State) {
     p.busy = false;
     p.menu_open = false;
     p.delete_confirm = false;
+    p.log_all = false;
     p.preview = None;
     p.seq = p.seq.wrapping_add(1);
     s.model.bump();
 }
 
-/// Escape closes the preview, menu or delete confirmation first, then the panel.
+/// Escape closes the preview, menu or delete confirmation first, then the ticket.
 pub fn escape(s: &mut State, _: &mut Tx) -> bool {
     if !s.board.panel.open {
         return false;
     }
-    if s.board.panel.preview.take().is_some() {
-        s.model.bump();
-        return true;
-    }
-    if s.board.panel.menu_open {
-        s.board.panel.menu_open = false;
-        s.model.bump();
-        return true;
-    }
-    if s.board.panel.delete_confirm {
-        s.board.panel.delete_confirm = false;
-        s.model.bump();
-        return true;
-    }
-    close(s);
+    dismiss(s);
     true
 }
-
 /// Open a card in the panel and read its detail.
 pub(crate) fn open_ticket(s: &mut State, id: &str) {
     let p = &mut s.board.panel;
@@ -599,7 +597,8 @@ pub(crate) fn comment_box(s: &State, id: &str, k: &Kit, t: &Tokens) -> El {
     let busy = s.board.panel.busy;
     let b = button("board-panel-comment-button".into(), "Comment", false, false, busy, t)
         .on_press(move |s: &mut State, _: &mut Tx| comment(s, &idc));
-    let mut c = col().key("board-panel-comment-block").w_full().gap(8.0).child(field(area, t)).child(answers([b]));
+    let mut c = col().key("board-panel-comment-block").w_full().gap(8.0).child(field(area, t))
+        .children((!draft.text.trim().is_empty()).then(|| answers([b])));
     if let Some(e) = &s.board.panel.comment_error {
         c = c
             .child(text(e.clone()).font(META).color(t.error).wrap().key("board-panel-comment-error"));
@@ -673,18 +672,19 @@ fn who(s: &State, by: &str, d: &Value) -> String {
             .and_then(|x| x["title"].as_str())
             .filter(|x| !x.trim().is_empty())
         {
-            return title.to_owned();
+            // With one session it is clear who wrote.
+            return if a.len() == 1 { "Agent".to_owned() } else { title.to_owned() };
         }
     }
     if let Some(title) = s.model.sessions.get(by).map(|x| x.title.clone()).filter(|x| !x.trim().is_empty()) {
         return title;
     }
-    by.to_owned()
+    "Agent".to_owned()
 }
 
-/// A part of the ticket under a thin line.
-pub(crate) fn section(title: &str, body: El, t: &Tokens) -> El {
-    col().w_full().gap(6.0).py(14.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+/// A part of the ticket under its quiet heading.
+fn section(title: &str, body: El, t: &Tokens) -> El {
+    col().w_full().gap(7.0)
         .child(text(title.to_owned()).font(META_MED).color(t.muted))
         .child(body)
 }
@@ -700,12 +700,13 @@ pub(crate) fn start_target(s: &State, d: &Value) -> (String, Option<String>) {
     }
 }
 
-pub(crate) fn actions_block(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> Option<El> {
+/// How the question is answered.
+fn actions_block(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> Option<El> {
     let busy = s.board.panel.busy;
     let kind = d["needs_you"]["kind"].as_str().unwrap_or("");
-    let status = d["status"].as_str().unwrap_or("todo");
+    // A review's picked option is the answer: accepting would drop it.
+    let picked = s.board.panel.chosen.get(id).copied().flatten().is_some();
     let session = d.get("session").filter(|x| !x.is_null());
-    let session_busy = session.and_then(|x| x["busy"].as_bool()).unwrap_or(false);
     let session_id = session
         .and_then(|x| x["id"].as_str())
         .filter(|x| !x.is_empty())
@@ -728,12 +729,12 @@ pub(crate) fn actions_block(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens)
             let sid = session_id.clone();
             block = block.child(answers([
                 button("board-panel-open-session".into(), "Open session", true, false, busy, t).on_press(
-                    move |s: &mut State, _: &mut Tx| app::open_session(s, sid.clone()),
+                    move |s: &mut State, _: &mut Tx| open_session(s, &sid),
                 ),
             ]));
             has = true;
         }
-    } else if kind == "review" {
+    } else if kind == "review" && !picked {
         block = block.child(answer_box(s, id, k, "What should change?", "Send back", t));
         let a = idc.clone();
         let sb = idc.clone();
@@ -745,7 +746,7 @@ pub(crate) fn actions_block(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens)
         ]);
         block = block.child(buttons);
         has = true;
-    } else if kind == "decision" || kind == "blocked" {
+    } else if matches!(kind, "decision" | "blocked" | "review") {
         let placeholder = if kind == "blocked" {
             "Write an answer"
         } else {
@@ -758,72 +759,21 @@ pub(crate) fn actions_block(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens)
                 .on_press(move |s: &mut State, _: &mut Tx| send_answer(s, &idc)),
         ]));
         has = true;
-    } else if status == "todo" {
-        block = block.child(answer_box(s, id, k, "Add a message", "Message", t));
-        let (label, directory) = start_target(s, d);
-        let idc = idc.clone();
-        block = block.child(answers([
-            button("board-panel-start".into(), &label, true, false, busy, t)
-                .on_press(move |s: &mut State, _: &mut Tx| send_start(s, &idc, directory.clone())),
-        ]));
-        has = true;
-    } else if status == "in_progress" {
-        if session_busy {
-            if !session_id.is_empty() {
-                let sid = session_id.clone();
-                block = block.child(answers([
-                    button("board-panel-open-session".into(), "Open session", true, false, busy, t).on_press(
-                        move |s: &mut State, _: &mut Tx| app::open_session(s, sid.clone()),
-                    ),
-                ]));
-                has = true;
-            }
-        } else {
-            block = block.child(answer_box(s, id, k, "Add a message", "Message", t));
-            let idc = idc.clone();
-            block = block.child(answers([
-                button("board-panel-continue".into(), "Continue", true, false, busy, t)
-                    .on_press(move |s: &mut State, _: &mut Tx| send_start(s, &idc, None)),
-            ]));
-            has = true;
-        }
     }
-    if s.board.panel.changed {
-        block = block.child(
-            text("This ticket changed. Review it and try again.")
-                .font(BASE)
-                .color(t.warning)
-                .wrap()
-                .key("board-panel-changed"),
-        );
-        has = true;
-    }
-    if let Some(e) = &s.board.panel.action_error {
-        block = block
-            .child(text(e.clone()).font(BASE).color(t.error).wrap().key("board-panel-error"));
-        has = true;
-    }
-    if has { Some(block) } else { None }
+    let problem = problems(s, t);
+    (has || problem.is_some()).then(|| block.children(problem))
 }
 
-/// What the ticket asks, and everything needed to answer it, in the panel's one filled card.
+/// What the ticket asks, and everything needed to answer it, in the ticket's one filled card.
 fn question_card(s: &State, id: &str, d: &Value, n: &Value, k: &Kit, t: &Tokens) -> El {
     let kind = n["kind"].as_str().unwrap_or("");
     let question = nonempty(n, "question");
-    // A decision is its question; a review and a session's request say what they are first.
-    let (title, body) = match question {
-        Some(q) if matches!(kind, "decision" | "blocked") => (q.to_owned(), None),
-        q => (kind_words(kind).to_owned(), q),
-    };
-    let mut head = row().w_full().gap(11.0).items_start()
-        .child(el().h(ASK.line_height).center().child(crate::ui::needs_mark(t, 9.0)))
-        .child(text(title).font(ASK).color(t.text).wrap().grow(1.0).shrink().min_w(0.0).selectable(true));
-    if let Some(asked) = n["asked"].as_f64().filter(|x| *x > 0.0) {
-        head = head.child(el().h(ASK.line_height).center().child(text(crate::fmt::rel_time(asked, s.now)).font(META).color(t.muted)));
-    }
+    // What kind of question it is, and since when, is in the state line above.
+    let words = question.unwrap_or(if kind == "session" { "Its session waits for your answer." } else { "Nothing more was said." });
+    let style = if words.chars().count() > 160 { NOW } else { ASK };
+    let head = text(words.to_owned()).font(style).color(t.text).wrap().selectable(true);
     let mut q = col().key("board-panel-question").w_full().gap(12.0).px(16.0).py(15.0).radius(m::RADIUS_CARD)
         .fill(t.panel).border(1.0, t.border).child(head);
-    if let Some(body) = body { q = q.child(text(body.to_owned()).font(BASE).color(t.text).wrap().selectable(true)); }
     let images: Vec<String> = n["images"].as_array()
         .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
     if !images.is_empty() { q = q.child(thumbnails(s, id, &images, t)); }
@@ -851,17 +801,15 @@ fn broken_card(d: &Value, err: &str, t: &Tokens) -> El {
     c
 }
 
-/// The ticket's sections below the question and its answer box.
-pub(crate) fn sections(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> El {
-    let mut c = col().key("board-panel-sections").w_full().justify_start();
+/// What goes on, top to bottom: where it stands, what is left, and what happened. A ticket nobody has worked on
+/// yet has only its goal to tell.
+fn story(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> El {
+    let mut c = col().key("board-panel-story").w_full().gap(24.0).justify_start();
     if let Some(now) = nonempty(d, "now") {
-        c = c.child(section(
-            "Now",
-            text(now.to_owned()).font(BASE).color(t.text).wrap().selectable(true),
-            t,
-        ));
+        c = c.child(section("Now", text(now.to_owned()).font(NOW).color(t.text).wrap().selectable(true), t));
+    } else {
+        c = c.children(goal(d, t));
     }
-
     if let Some(items) = d["done_when"].as_array().filter(|a| !a.is_empty()) {
         let mut list = col().w_full().gap(4.0);
         for item in items {
@@ -886,9 +834,75 @@ pub(crate) fn sections(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> E
                     ),
             );
         }
-        c = c.child(section("Done when", list, t));
+        let (done, total) = (items.iter().filter(|x| x["done"].as_bool() == Some(true)).count(), items.len());
+        c = c.child(section(&format!("Done when · {done} of {total}"), list, t));
     }
 
+    let mut log = col().key("board-panel-log").w_full().gap(12.0);
+    if let Some(entries) = d["log"].as_array() {
+        let shown = if s.board.panel.log_all { entries.len() } else { LOG_PAGE };
+        for entry in entries.iter().rev().take(shown) {
+            let by = entry["by"].as_str().unwrap_or("");
+            let author = who(s, by, d);
+            let time = entry["time"].as_str().unwrap_or("");
+            let words = entry["text"].as_str().unwrap_or("");
+            let mut e = col()
+                .w_full()
+                .gap(3.0)
+                .child(
+                    text(format!("{} · {author}", stamp_text(time)))
+                        .font(META)
+                        .color(t.muted)
+                        .wrap(),
+                );
+            if !words.trim().is_empty() {
+                e = e.child(
+                    text(words.to_owned())
+                        .font(BASE)
+                        .color(t.text)
+                        .wrap()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .selectable(true),
+                );
+            }
+            let images: Vec<String> = entry["images"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .unwrap_or_default();
+            if !images.is_empty() {
+                e = e.child(thumbnails(s, id, &images, t));
+            }
+            log = log.child(e);
+        }
+    }
+    let hidden = d["log"].as_array().map_or(0, |a| a.len().saturating_sub(LOG_PAGE));
+    if hidden > 0 && !s.board.panel.log_all {
+        log = log.child(row().key("board-panel-log-all").h(28.0).center_y().role("button").label("Show the whole log").hover_group()
+            .child(text(format!("Show {hidden} earlier")).font(META).color(t.muted).group_color(t.text))
+            .on_press(|s: &mut State, _: &mut Tx| { s.board.panel.log_all = true; s.model.bump(); }));
+    }
+    c = c.child(section(if d["log"].as_array().is_some_and(|a| !a.is_empty()) { "What happened" } else { "Comments" },
+        log.child(comment_box(s, id, k, t)), t));
+
+    c
+}
+
+fn goal(d: &Value, t: &Tokens) -> Option<El> {
+    nonempty(d, "goal").map(|goal| section("Goal", text(goal.to_owned()).font(BASE).color(t.text).wrap().selectable(true), t))
+}
+
+/// The background: what was asked for, what was decided, and where the work is.
+fn background(s: &State, d: &Value, k: &Kit, t: &Tokens) -> Option<El> {
+    let listed = |key: &str| d[key].as_array().is_some_and(|a| !a.is_empty());
+    let told = nonempty(d, "now").is_some() && nonempty(d, "goal").is_some();
+    if !told && !listed("decisions") && !listed("sessions")
+        && ["worktree", "branch", "plan", "other"].iter().all(|key| nonempty(d, key).is_none())
+    {
+        return None;
+    }
+    let mut c = col().key("board-panel-background").w_full().gap(24.0).justify_start();
     if let Some(items) = d["sessions"].as_array().filter(|a| !a.is_empty()) {
         let mut list = col().w_full().gap(2.0);
         for (n, se) in items.iter().enumerate() {
@@ -925,92 +939,25 @@ pub(crate) fn sections(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> E
                     .label(format!("Open session {title}{}", if busy { ", working" } else { "" }))
                     .hover_fill(t.hover)
                     .child(line)
-                    .on_press(move |s: &mut State, _: &mut Tx| app::open_session(s, sidc.clone())),
+                    .on_press(move |s: &mut State, _: &mut Tx| open_session(s, &sidc)),
             );
         }
         c = c.child(section("Sessions", list, t));
     }
 
-    if let Some(goal) = nonempty(d, "goal") {
-        c = c.child(section(
-            "Goal",
-            text(goal.to_owned()).font(BASE).color(t.text).wrap().selectable(true),
-            t,
-        ));
+    if nonempty(d, "now").is_some() {
+        c = c.children(goal(d, t));
     }
 
     if let Some(items) = d["decisions"].as_array().filter(|a| !a.is_empty()) {
-        let mut list = col().w_full().gap(8.0);
-        for item in items {
-            let date = item["date"].as_str().unwrap_or("");
-            let words = item["text"].as_str().unwrap_or("");
-            list = list.child(
-                row()
-                    .w_full()
-                    .gap(10.0)
-                    .items_start()
-                    .child(
-                        text(stamp_text(date))
-                            .font(META)
-                            .color(t.muted)
-                            .w(84.0)
-                            .shrink(),
-                    )
-                    .child(
-                        text(words.to_owned())
-                            .font(BASE)
-                            .color(t.text)
-                            .wrap()
-                            .grow(1.0)
-                            .shrink()
-                            .min_w(0.0)
-                            .selectable(true),
-                    ),
-            );
-        }
-        c = c.child(section("Decisions", list, t));
+        let list = items.iter().map(|item| {
+            let words = item["text"].as_str().unwrap_or("").to_owned();
+            col().w_full().gap(1.0)
+                .child(text(stamp_text(item["date"].as_str().unwrap_or(""))).font(META).color(t.muted))
+                .child(text(words).font(BASE).color(t.secondary).wrap().selectable(true))
+        });
+        c = c.child(section("Decisions", col().w_full().gap(10.0).children(list), t));
     }
-
-    let mut log = col().key("board-panel-log").w_full().gap(12.0);
-    if let Some(entries) = d["log"].as_array() {
-        for entry in entries.iter().rev() {
-            let by = entry["by"].as_str().unwrap_or("");
-            let author = who(s, by, d);
-            let time = entry["time"].as_str().unwrap_or("");
-            let words = entry["text"].as_str().unwrap_or("");
-            let mut e = col()
-                .w_full()
-                .gap(3.0)
-                .child(
-                    text(format!("{} · {author}", stamp_text(time)))
-                        .font(META)
-                        .color(t.muted)
-                        .wrap(),
-                );
-            if !words.trim().is_empty() {
-                e = e.child(
-                    text(words.to_owned())
-                        .font(BASE)
-                        .color(t.text)
-                        .wrap()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .selectable(true),
-                );
-            }
-            let images: Vec<String> = entry["images"]
-                .as_array()
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-                .unwrap_or_default();
-            if !images.is_empty() {
-                e = e.child(thumbnails(s, id, &images, t));
-            }
-            log = log.child(e);
-        }
-    }
-    log = log.child(comment_box(s, id, k, t));
-    c = c.child(section("Log", log, t));
 
     let wt = nonempty(d, "worktree");
     let br = nonempty(d, "branch");
@@ -1020,17 +967,21 @@ pub(crate) fn sections(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> E
             ws = ws.child(
                 col().w_full().gap(2.0)
                     .child(text("Worktree").font(META).color(t.muted))
-                    .child(text(wt.to_owned()).font(MONO).color(t.text).wrap().selectable(true)),
+                    .child(text(wt.to_owned()).font(MONO).color(t.secondary).wrap().selectable(true)),
             );
         }
         if let Some(br) = br {
             ws = ws.child(
                 col().w_full().gap(2.0)
                     .child(text("Branch").font(META).color(t.muted))
-                    .child(text(br.to_owned()).font(MONO).color(t.text).wrap().selectable(true)),
+                    .child(text(br.to_owned()).font(MONO).color(t.secondary).wrap().selectable(true)),
             );
         }
         c = c.child(section("Workspace", ws, t));
+    }
+
+    if let Some(plan) = nonempty(d, "plan") {
+        c = c.child(section("Plan", text(plan.to_owned()).font(MONO).color(t.secondary).wrap().selectable(true), t));
     }
 
     if let Some(other) = nonempty(d, "other") {
@@ -1044,8 +995,7 @@ pub(crate) fn sections(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> E
             .key("board-panel-other");
         c = c.child(section("More", md, t));
     }
-
-    c
+    Some(c)
 }
 
 fn menu_action(key: &str, label: &str, t: &Tokens) -> El {
@@ -1062,8 +1012,93 @@ fn menu_action(key: &str, label: &str, t: &Tokens) -> El {
         .child(text(label.to_owned()).font(BASE).color(t.text))
 }
 
-/// The panel at the right: its header, scrolling content and overlays.
-pub fn view(s: &State, k: &Kit, t: &Tokens, _h: f32, layer: &mut Vec<El>) -> El {
+/// How the ticket stands, in one line: its state first, then how far it is.
+fn state_line(s: &State, id: &str, v: &Value, k: &Kit, t: &Tokens) -> El {
+    let needs = v.get("needs_you").filter(|n| n.is_object());
+    let busy = crate::board::working(s, v);
+    let status = v["status"].as_str().unwrap_or("todo");
+    let (mark, words) = if nonempty(v, "error").is_some() {
+        (None, "Its file can't be read".to_owned())
+    } else if let Some(n) = needs {
+        (Some(crate::ui::needs_mark(t, 9.0)), kind_words(n["kind"].as_str().unwrap_or("")).to_owned())
+    } else if busy {
+        let spinner = rune_kit::Spinner::new().size(12.0).color(crate::board::work_color(s, v, t)).build(k);
+        let words = match crate::board::subagents(s, v) {
+            Some((working, total)) if working > 0 => format!("Working, with {working} of {total} subagents"),
+            _ => "Working".to_owned(),
+        };
+        (Some(spinner.key(format!("board-panel-working-{id}"))), words)
+    } else {
+        (None, match status { "done" => "Done", "in_progress" => "Paused, nobody is working on it", _ => "To do" }.to_owned())
+    };
+    let mut facts = vec![crate::board::id_text(v, crate::board::mixed(s))];
+    let at = needs.map_or(&v["updated"], |n| &n["asked"]).as_f64().filter(|x| *x > 0.0);
+    if let Some(at) = at {
+        let ago = crate::fmt::ago(at, s.now);
+        facts.push(if needs.is_some() { format!("asked {ago}") } else { format!("updated {ago}") });
+    }
+    row().key("board-panel-state").w_full().gap(8.0).center_y()
+        .children(mark)
+        .child(text(words).font(BASE_MED).color(t.text))
+        .child(text(facts.join(" · ")).font(META).color(t.muted).truncate().shrink().min_w(0.0))
+}
+
+/// Close what lies over the ticket first, then the ticket.
+fn dismiss(s: &mut State) {
+    let p = &mut s.board.panel;
+    if p.preview.take().is_some() || std::mem::take(&mut p.menu_open) || std::mem::take(&mut p.delete_confirm) {
+        s.model.bump();
+    } else {
+        close(s);
+    }
+}
+
+fn open_session(s: &mut State, id: &str) {
+    close(s);
+    app::open_session(s, id.to_owned());
+}
+
+/// The one thing to do next, with a message for it: start, continue, or look at the session at work.
+fn next_step(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> Option<El> {
+    let off = s.board.panel.busy;
+    let status = d["status"].as_str().unwrap_or("todo");
+    let idc = id.to_owned();
+    let (button, message) = match status {
+        "todo" => {
+            let (label, directory) = start_target(s, d);
+            (button("board-panel-start".into(), &label, true, false, off, t)
+                .on_press(move |s: &mut State, _: &mut Tx| send_start(s, &idc, directory.clone())), true)
+        }
+        "in_progress" if crate::board::working(s, d) => {
+            let sid = nonempty(&d["session"], "id")?.to_owned();
+            (button("board-panel-open-session".into(), "Open session", true, false, off, t)
+                .on_press(move |s: &mut State, _: &mut Tx| open_session(s, &sid)), false)
+        }
+        "in_progress" => (button("board-panel-continue".into(), "Continue", true, false, off, t)
+            .on_press(move |s: &mut State, _: &mut Tx| send_start(s, &idc, None)), true),
+        _ => return None,
+    };
+    let placeholder = if status == "todo" { "Anything to add before it starts?" } else { "Say what to do next" };
+    let left = if message { answer_box(s, id, k, placeholder, "Message", t) } else { el() };
+    Some(col().key("board-panel-actions").w_full().gap(8.0)
+        .child(row().w_full().gap(10.0).items_end().child(el().grow(1.0).shrink().min_w(0.0).child(left)).child(button))
+        .children(problems(s, t)))
+}
+
+/// Why the last action did not go through.
+fn problems(s: &State, t: &Tokens) -> Option<El> {
+    let line = |key: &str, words: String, ink: rune::Color| text(words).font(BASE).color(ink).wrap().key(key.to_owned());
+    if s.board.panel.changed {
+        return Some(line("board-panel-changed", "This ticket changed. Review it and try again.".into(), t.warning));
+    }
+    s.board.panel.action_error.as_ref().map(|e| line("board-panel-error", e.clone(), t.error))
+}
+
+/// The ticket over the board: what goes on at the left, its background at the right, and the next step below.
+pub fn modal(s: &State, k: &Kit, t: &Tokens, window_w: f32, layer: &mut Vec<El>) {
+    if !s.board.panel.open {
+        return;
+    }
     let id = s.board.panel.id.clone().unwrap_or_default();
     let detail = s.board.panel.detail.as_ref();
     let broken = detail.and_then(|d| nonempty(d, "error")).is_some();
@@ -1075,20 +1110,11 @@ pub fn view(s: &State, k: &Kit, t: &Tokens, _h: f32, layer: &mut Vec<El>) -> El 
     // The card is on the board before its detail arrives.
     let listed = s.board.list.as_ref().and_then(|l| l.iter().find(|v| v["id"].as_str() == Some(id.as_str())));
     let title = detail.or(listed).map_or("", crate::board::title_of).to_owned();
-    let tag = detail.or(listed).map_or(id.clone(), |v| crate::board::id_text(v, crate::board::mixed(s)));
     let tool = |key: &'static str, label: &'static str, mark: &'static rune::Icon| el().key(key).size(28.0, 28.0).center()
         .radius(m::RADIUS_SMALL).role("button").label(label).hover_fill(t.hover).child(icon(mark, 16.0).color(t.secondary));
-    let mut header = row()
-        .key("board-panel-header")
-        .w_full()
-        .px(22.0)
-        .pt(16.0)
-        .pb(12.0)
-        .gap(6.0)
-        .items_start()
-        .child(text(title).font(TITLE).color(t.text).wrap().selectable(true).grow(1.0).shrink().min_w(0.0).key("board-panel-title"))
-        .child(el().h(28.0).px(4.0).center().child(text(tag).font(META).color(t.muted)));
-
+    // The menu lies over the modal, so it is layered after it.
+    let mut over = Vec::new();
+    let mut tools = row().gap(4.0).center_y();
     if detail.is_some() && !broken {
         let trigger = tool("board-panel-menu", "Ticket actions", &ic::MORE)
             .on_press(|s: &mut State, tx: &mut Tx| {
@@ -1135,20 +1161,24 @@ pub fn view(s: &State, k: &Kit, t: &Tokens, _h: f32, layer: &mut Vec<El>) -> El 
             .label("Ticket actions")
             .on_close(|s: &mut State| s.board.panel.menu_open = false)
             .child(items)
-            .build(k, layer);
-        header = header.child(popover);
+            .build(k, &mut over);
+        tools = tools.child(popover);
     }
 
-    header = header.child(
-        tool("board-panel-close", "Close ticket panel", &ic::X)
+    tools = tools.child(
+        tool("board-panel-close", "Close ticket", &ic::X)
             .on_press(|s: &mut State, _: &mut Tx| close(s)),
     );
-
-    let mut body = col().key("board-panel-body").w_full().grow(1.0).shrink().min_h(0.0).justify_start();
+    let mut top = col().key("board-panel-header").w_full().border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .child(col().w_full().px(EDGE).pt(18.0).pb(14.0).gap(5.0)
+            .child(row().w_full().gap(12.0).items_start()
+                .child(text(title.clone()).font(TITLE).color(t.text).wrap().max_lines(3).selectable(true).grow(1.0).shrink().min_w(0.0).key("board-panel-title"))
+                .child(tools))
+            .children(detail.or(listed).map(|v| state_line(s, &id, v, k, t))));
     if s.board.panel.delete_confirm {
         let idc = id.clone();
         let busy = s.board.panel.busy;
-        body = body.child(
+        top = top.child(
             col()
                 .key("board-panel-delete-confirm")
                 .w_full()
@@ -1173,51 +1203,52 @@ pub fn view(s: &State, k: &Kit, t: &Tokens, _h: f32, layer: &mut Vec<El>) -> El 
         );
     }
 
-    let mut content = col().key("board-panel-content").w_full().gap(20.0).justify_start();
-    if let Some(d) = detail {
-        if let Some(err) = nonempty(d, "error") {
-            content = content.child(broken_card(d, err, t));
-        } else if let Some(n) = d.get("needs_you").filter(|n| !n.is_null()) {
-            content = content.child(question_card(s, &id, d, n, k, t)).child(sections(s, &id, d, k, t));
-        } else {
-            content = content.children(actions_block(s, &id, d, k, t)).child(sections(s, &id, d, k, t));
-        }
-    } else if let Some(e) = &s.board.panel.error {
-        content = content.child(
-            text(format!("Couldn't load this ticket: {e}"))
-                .font(BASE)
-                .color(t.error)
-                .wrap()
-                .key("board-panel-load-error"),
-        );
-    } else {
-        content = content.child(text("Loading ticket…").font(BASE).color(t.muted).key("board-panel-loading"));
-    }
-
-    let scroll = col()
-        .key(format!("board-panel-scroll-{id}"))
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
+    let scroll = |key: String, content: El| col().key(key).min_h(0.0).h_full().justify_start()
         .scroll(rune::ScrollSpec::default())
         .maintain_visible_content_position(rune::MaintainVisibleContentPosition::new())
-        .px(22.0)
-        .pt(4.0)
-        .pb(14.0)
+        .px(EDGE).pt(20.0).pb(24.0)
         .child(content)
         .scroll_bar_styled(crate::theme::scroll_style(t));
-    body = body.child(scroll);
-
-    col()
-        .key("board-panel")
-        .w(PANEL_W)
-        .h_full()
-        .shrink()
-        .justify_start()
-        .fill(t.canvas)
-        .border_sides([0.0, 0.0, 0.0, 1.0], t.border)
-        .child(header)
-        .child(body)
+    let note = |key: &str, words: String, ink: rune::Color| text(words).font(BASE).color(ink).wrap().key(key.to_owned());
+    let body = match detail {
+        Some(d) if broken => scroll(format!("board-panel-scroll-{id}"), broken_card(d, nonempty(d, "error").unwrap_or_default(), t)).w_full(),
+        Some(d) => {
+            let needs = d.get("needs_you").filter(|n| !n.is_null());
+            let main = col().key("board-panel-content").w_full().gap(24.0).justify_start()
+                .children(needs.map(|n| question_card(s, &id, d, n, k, t)))
+                .child(story(s, &id, d, k, t));
+            let side = background(s, d, k, t);
+            if let (Some(side), true) = (&side, window_w >= TWO_COLUMNS) {
+                row().w_full().h_full().min_h(0.0).items_stretch()
+                    .child(scroll(format!("board-panel-scroll-{id}"), main).grow(1.0).flex_basis(0.0).shrink().min_w(0.0))
+                    .child(scroll(format!("board-panel-side-{id}"), side.clone()).w(SIDE_W).border_sides([0.0, 0.0, 0.0, 1.0], t.border))
+            } else {
+                scroll(format!("board-panel-scroll-{id}"), main.children(side)).w_full()
+            }
+        }
+        None => el().w_full().padding(EDGE).child(match &s.board.panel.error {
+            Some(e) => note("board-panel-load-error", format!("Couldn't load this ticket: {e}"), t.error),
+            None => note("board-panel-loading", "Loading ticket…".into(), t.muted),
+        }),
+    };
+    // A question is answered where it stands; anything else has its next step below.
+    let next = detail.filter(|d| !broken && d["needs_you"].is_null()).and_then(|d| next_step(s, &id, d, k, t));
+    Dialog::new("ticket", if title.is_empty() { "Ticket".to_owned() } else { title })
+        .open(true)
+        .width(MODAL_W)
+        .height(MODAL_H)
+        .header(false)
+        .body_padded(false)
+        .body_scrollable(false)
+        .focus_return("board-list")
+        .on_close(|s: &mut State| dismiss(s))
+        // The ticket takes the focus, so that nothing is typed into a comment by accident.
+        .child(col().key("board-panel").focusable(true).autofocus().no_focus_ring().w_full().h_full().min_h(0.0).justify_start()
+            .child(top)
+            .child(el().w_full().grow(1.0).shrink().min_h(0.0).child(body))
+            .children(next.map(|next| el().w_full().px(EDGE).py(14.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border).child(next))))
+        .build(k, layer);
+    layer.append(&mut over);
 }
 
 /// The enlarged picture dialog, as the timeline's image preview.

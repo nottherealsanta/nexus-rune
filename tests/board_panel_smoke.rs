@@ -18,6 +18,7 @@ const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAeCAIAAADRv8uKAAAAKklEQVR4n
 
 #[derive(Clone, Default)]
 struct Scenario {
+    review_options: bool,
     /// The first mutation answers 409, and the next detail read is changed.
     conflict: bool,
     /// After this many milliseconds on the event stream, send ticket.updated for NEX-1.
@@ -349,7 +350,10 @@ fn run(name: &str, size: &str, theme: &str, script: &str, at: &str, scenario: Sc
     } else {
         f["tickets"].as_array().unwrap().clone()
     };
-    let details = build_details(&f);
+    let mut details = build_details(&f);
+    if scenario.review_options {
+        details.get_mut("NEX-2").unwrap()["needs_you"]["options"] = json!(["Merge it", "Something is wrong"]);
+    }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Seen { requests: Vec::new(), scenario, mutated: false, list, details }));
@@ -399,7 +403,7 @@ fn open_script(id: &str, more: &str) -> String {
 fn decision_answer_sends_the_chosen_option_and_text() {
     let pre = run("decision-open", "1440x900", "light", &open_script("NEX-1", ""), "3.2", Scenario::default());
     assert!(pre.asked("GET", "/api/ticket/NEX-1/file/compare.png"), "question picture loaded");
-    for want in ["Keep the old index as a fallback?", "Remove it", "Keep it for one release", "Recommended", "Now", "Done when", "Goal", "Decisions", "Log", "Sessions", "Worktree", "Branch"] {
+    for want in ["Keep the old index as a fallback?", "Remove it", "Keep it for one release", "Recommended", "Now", "Done when", "Goal", "Decisions", "What happened", "Sessions", "Worktree", "Branch"] {
         assert!(pre.has_text(want), "missing {want:?}: {:?}", pre.texts);
     }
     let more = r#",{"t":2.7,"type":"tap","key":"board-panel-option-NEX-1-2"},
@@ -458,6 +462,8 @@ fn a_ticket_updated_event_refetches_and_keeps_the_draft_and_choice() {
 #[test]
 fn escape_closes_the_panel_and_leaves_the_board_open() {
     let script = open_script("NEX-1", r#",{"t":3.0,"type":"key","name":"Escape"},{"t":4.0,"type":"key","name":"Escape"}"#);
+    let open = run("esc-none", "1440x900", "light", &script, "2.9", Scenario::default());
+    assert!(open.keyed("board-panel"), "the ticket is open");
     let after_one = run("esc-one", "1440x900", "light", &script, "3.5", Scenario::default());
     assert!(after_one.keyed("board-page"), "the board stays after closing the panel");
     assert!(!after_one.keyed("board-panel"), "the first Esc closed the panel");
@@ -468,29 +474,23 @@ fn escape_closes_the_panel_and_leaves_the_board_open() {
 }
 
 #[test]
-fn closing_the_sidebar_moves_an_open_panel_beside_the_columns() {
-    // At this width there is room beside the columns only without the sidebar.
-    let toggle = r#",{"t":3.0,"type":"tap","key":"left-toggle"}"#;
-    let r = run("panel-sidebar", "1280x800", "light", &open_script("NEX-1", toggle), "4.2", Scenario::default());
-    let (panel, cols) = (r.rect("board-panel"), r.rect("board-columns"));
-    assert!((panel[0] + panel[2] - 1280.0).abs() < 2.0, "the panel ends at the window's edge: {panel:?}");
-    assert!(cols[0] + cols[2] <= panel[0] + 2.0, "the columns make room: panel={panel:?} cols={cols:?}");
+fn a_ticket_opens_over_the_board_and_leaves_its_columns_as_they_are() {
+    for (size, width, height, two) in [("1440x900", 1440.0, 900.0, true), ("800x640", 800.0, 640.0, false)] {
+        let board = run("modal-board", size, "light", r#"[{"t":1.4,"type":"tap","key":"Board"}]"#, "3.2", Scenario::default());
+        let open = run("modal-open", size, "light", &open_script("NEX-1", ""), "3.2", Scenario::default());
+        assert_eq!(board.rect("board-columns"), open.rect("board-columns"), "{size}: the columns keep their place");
+        let [x, y, w, h] = open.rect("board-panel");
+        assert!((x + w / 2.0 - width / 2.0).abs() < 2.0, "{size}: in the middle: {x} {w}");
+        assert!(x >= 0.0 && y >= 0.0 && y + h <= height, "{size}: inside the window: {y} {h}");
+        assert_eq!(open.keyed("board-panel-side-NEX-1"), two, "{size}: the background has its own column only with room");
+    }
 }
 
 #[test]
-fn narrow_windows_overlay_the_panel_and_wide_ones_shrink_the_columns() {
-    let script = open_script("NEX-1", "");
-    let narrow = run("narrow", "1024x800", "dark", &script, "3.2", Scenario::default());
-    let panel = narrow.rect("board-panel");
-    let cols = narrow.rect("board-columns");
-    assert!((panel[2] - 440.0).abs() < 2.0, "panel width is about 440: {panel:?}");
-    assert!(panel[0] < cols[0] + cols[2] - 10.0, "narrow panel overlays the columns: panel={panel:?} cols={cols:?}");
-
-    let wide = run("wide", "1440x900", "light", &script, "3.2", Scenario::default());
-    let panel = wide.rect("board-panel");
-    let cols = wide.rect("board-columns");
-    assert!((panel[2] - 440.0).abs() < 2.0, "panel width is about 440: {panel:?}");
-    assert!(cols[0] + cols[2] <= panel[0] + 2.0, "wide columns shrink beside the panel: panel={panel:?} cols={cols:?}");
+fn a_picked_option_on_a_review_is_sent_instead_of_accepting() {
+    let more = r#",{"t":2.7,"type":"tap","key":"board-panel-option-NEX-2-1"}"#;
+    let picked = run("review-picked", "1440x900", "light", &open_script("NEX-2", more), "3.4", Scenario { review_options: true, ..Default::default() });
+    assert!(picked.keyed("board-panel-send-answer") && !picked.keyed("board-panel-accept"), "{:?}", picked.texts);
 }
 
 #[test]
@@ -540,7 +540,7 @@ fn comment_and_move_and_delete_use_their_routes() {
 
 #[test]
 fn comment_box_takes_focus_after_the_panel_scrolls() {
-    let scroll = r#",{"t":3.0,"type":"scroll","x":1000,"y":500,"dy":-620,"dur":0.2}"#;
+    let scroll = r#",{"t":3.0,"type":"scroll","x":500,"y":500,"dy":-1400,"dur":0.2}"#;
     let pre = run(
         "comment-scroll-probe",
         "1200x900",
