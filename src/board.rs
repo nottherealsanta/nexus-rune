@@ -570,18 +570,23 @@ fn line(s: &State, t: &Tokens, v: &Value, done: bool) -> El {
     let title = title_of(v);
     let selected = s.board.selected.as_deref() == Some(id);
     let error = v["error"].as_str().filter(|x| !x.trim().is_empty());
-    let (right, label) = if done {
+    // A narrow column has no room for the number and the date beside the title.
+    let (right, below, label) = if done {
         let date = day_label(done_at(v));
         let label = if date.is_empty() { format!("{title}, {id}, done") } else { format!("{title}, {id}, done {date}") };
-        (date, label)
+        if date.is_empty() { (id.to_owned(), None, label) }
+        else if s.board_width < 1000.0 { (id.to_owned(), Some(date), label) }
+        else { (format!("{id} · {date}"), None, label) }
     } else {
-        (id_text(v, mixed(s)), format!("{title}, {id}, to do"))
+        (id_text(v, mixed(s)), None, format!("{title}, {id}, to do"))
     };
     let ink = if selected || !done { t.text } else { t.secondary };
     let mut body = col().py(8.0).gap(2.0).border_sides([0.0, 0.0, 1.0, 0.0], if selected { t.secondary } else { t.border })
         .child(row().w_full().gap(12.0).items_start()
             .child(text(title.to_owned()).font(BASE).color(ink).wrap().max_lines(2).grow(1.0).shrink().min_w(0.0))
-            .child(el().h(20.0).center().child(text(right).font(META).color(t.muted))));
+            .child(col().items_end()
+                .child(el().h(20.0).center().child(text(right).font(META).color(t.muted)))
+                .children(below.map(|d| el().h(20.0).center().child(text(d).font(META).color(t.muted))))));
     if let Some(e) = error { body = body.child(text(e.to_owned()).font(META).color(t.error).wrap().max_lines(2)); }
     pressable(s, id, label, body.hover_fill(t.hover))
 }
@@ -898,6 +903,7 @@ mod tests {
         let elements = rt.elements();
         let count = |words: &str| elements.iter().any(|e| e.text.as_deref() == Some(words));
         assert!(count("7") && count("17"), "Done and Archived carry their own counts");
+        assert!(count("T-0") && count(&day_label(now - 60.0)), "a done row has its number and date");
         let row = elements.iter().find(|e| e.key.as_deref() == Some("board-archived")).expect("Archived is drawn");
         assert!(closed.iter().all(|y| *y < row.rect[1]), "Archived sits after the last Done row");
 
