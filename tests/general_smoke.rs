@@ -42,12 +42,17 @@ struct Fixture {
     live_agents: bool,
     agent_loads: Arc<AtomicUsize>,
     last_message: bool,
+    /// Annie writes her memory after it was read, so the first save meets a conflict.
+    memory_changes: bool,
+    memory_saves: Arc<AtomicUsize>,
+    create_status: u16,
 }
 
 impl Fixture {
     fn projects(names: &[&'static str]) -> Self {
         Fixture { projects: names.to_vec(), sessions: true, chats: false, refuse_chats: false, running_chat: false, manager_busy: false,
-            agents: false, broken_agent: false, choice_status: 0, live_agents: false, agent_loads: Arc::new(AtomicUsize::new(0)), last_message: false }
+            agents: false, broken_agent: false, choice_status: 0, live_agents: false, agent_loads: Arc::new(AtomicUsize::new(0)), last_message: false,
+            memory_changes: false, memory_saves: Arc::new(AtomicUsize::new(0)), create_status: 201 }
     }
     fn with_chats(mut self) -> Self { self.chats = true; self }
     fn refusing_chats(mut self) -> Self { self.chats = false; self.refuse_chats = true; self }
@@ -58,6 +63,8 @@ impl Fixture {
     fn with_broken_agent(mut self) -> Self { self.agents = true; self.broken_agent = true; self }
     fn refusing_choice(mut self, status: u16) -> Self { self.choice_status = status; self }
     fn with_live_agents(mut self) -> Self { self.agents = true; self.live_agents = true; self }
+    fn with_changing_memory(mut self) -> Self { self.agents = true; self.memory_changes = true; self }
+    fn refusing_create(mut self) -> Self { self.agents = true; self.create_status = 409; self }
     fn with_last_message(mut self) -> Self { self.agents = true; self.last_message = true; self }
 }
 
@@ -136,6 +143,27 @@ fn answer(mut stream: TcpStream, fixture: Fixture, log: Arc<Mutex<Vec<String>>>)
     if req_body.is_empty() { log.lock().unwrap().push(format!("{method} {path}")); }
     else { log.lock().unwrap().push(format!("{method} {path} {req_body}")); }
     let path_only = path.split('?').next().unwrap_or(&path);
+    if path_only.ends_with("/character") || path_only.ends_with("/memory") {
+        let memory = path_only.ends_with("/memory");
+        let (text, applies) = if memory { ("Likes tea", "next_episode") } else { ("You are warm.", "next_conversation") };
+        let sent = serde_json::from_str::<Value>(req_body).unwrap_or(Value::Null);
+        let (status, body) = if method == "GET" {
+            ("200 OK", json!({"text": text, "revision": "r1", "limit": 8000, "applies": applies}))
+        } else if memory && fixture.memory_changes && fixture.memory_saves.fetch_add(1, Ordering::SeqCst) == 0 {
+            ("409 Conflict", json!({"error": "conflict", "text": "Likes coffee", "revision": "r2"}))
+        } else {
+            ("200 OK", json!({"text": sent["text"], "revision": "r3", "limit": 8000, "applies": applies}))
+        };
+        let body = body.to_string();
+        let _ = write!(stream, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        return;
+    }
+    if method == "POST" && path_only == "/api/general/agents" {
+        let (status, body) = if fixture.create_status == 201 { ("201 Created", req_body.to_owned()) }
+            else { ("409 Conflict", json!({"error": "general agent \"chef\" already exists", "code": "agent_exists"}).to_string()) };
+        let _ = write!(stream, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        return;
+    }
     if method != "GET" {
         if path_only.starts_with("/api/general/agents/") && path_only.ends_with("/session") {
             let id = path_only.trim_start_matches("/api/general/agents/").trim_end_matches("/session");
@@ -365,7 +393,8 @@ fn view_all_sessions_in_the_manager_dropdown_list_general_and_the_rail_puts_gene
 #[test]
 fn general_is_the_diamond_first_tile_even_with_no_projects() {
     let fixture = Fixture { projects: vec![], sessions: true, chats: true, refuse_chats: false, running_chat: false, manager_busy: false,
-        agents: false, broken_agent: false, choice_status: 0, live_agents: false, agent_loads: Arc::new(AtomicUsize::new(0)), last_message: false };
+        agents: false, broken_agent: false, choice_status: 0, live_agents: false, agent_loads: Arc::new(AtomicUsize::new(0)), last_message: false,
+            memory_changes: false, memory_saves: Arc::new(AtomicUsize::new(0)), create_status: 201 };
     let run = run_in_fresh("no-projects", "[]", fixture.clone(), None, "3.0");
     assert!(run.has_key(GENERAL) && !run.has_key("p1"), "General stays when there are no projects");
     let selected = run_in_fresh("no-projects-general", r#"[{"t":1.4,"type":"tap","key":"general"}]"#, fixture, None, "3.0");
@@ -678,6 +707,69 @@ fn composer_chips_name_general_agents_and_only_nex_keeps_setting_menus() {
     assert!(ordinary.has_text("Build"), "an ordinary session keeps its agent name: {:?}", ordinary.texts());
     assert!(ordinary.has_key("picker"), "an ordinary session's agent chip keeps its menu");
     assert!(ordinary.has_text("⌄"), "an ordinary session keeps its arrows");
+}
+
+const NEW_AGENT: &str = r#"{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"new-conversation"},{"t":2.4,"type":"tap","key":"general-new-open"},
+    {"t":2.9,"type":"type","text":"Chef"},{"t":3.5,"type":"tap","key":"general-new-description"},{"t":3.7,"type":"type","text":"Recipes"},
+    {"t":4.3,"type":"tap","key":"general-new-character"},{"t":4.5,"type":"type","text":"You cook."}"#;
+
+#[test]
+fn a_new_agent_is_made_in_general_and_its_conversation_opens() {
+    let fixture = Fixture::projects(&["p1"]).with_agents();
+    let form = run_in_fresh("new-agent-form", &format!("[{NEW_AGENT}]"), fixture.clone(), Some("s1"), "5.4");
+    assert!(!form.keyed("general-new-create").unwrap()["disabled"].as_bool().unwrap_or(false), "a full form can be created: {:?}", form.texts());
+    let made = run_in_fresh("new-agent-made", &format!(r#"[{NEW_AGENT},{{"t":5.4,"type":"tap","key":"general-new-create"}}]"#), fixture, Some("s1"), "6.8");
+    let post = made.requests.iter().find(|r| r.starts_with("POST /api/general/agents {")).expect("the agent is posted");
+    let body: Value = serde_json::from_str(post.trim_start_matches("POST /api/general/agents ")).unwrap();
+    assert_eq!(body, json!({"id": "chef", "name": "Chef", "description": "Recipes", "character": "You cook."}));
+    assert!(made.requests.iter().any(|r| r.starts_with("POST /api/general/agents/chef/session") && r.contains("\"new\":true")), "{:?}", made.requests);
+    assert!(!made.has_key("general-new-create"), "the dialog closes");
+}
+
+#[test]
+fn a_refused_new_agent_keeps_the_form_and_says_why() {
+    let els = run_in_fresh("new-agent-refused", &format!(r#"[{NEW_AGENT},{{"t":5.4,"type":"tap","key":"general-new-create"}}]"#),
+        Fixture::projects(&["p1"]).refusing_create(), Some("s1"), "6.6");
+    assert!(els.text_at("general-edit-error").contains("already exists"), "{:?}", els.texts());
+    assert!(els.has_key("general-new-create"));
+    assert!(!els.requests.iter().any(|r| r.contains("/chef/session")));
+}
+
+const EDIT_ANNIE: &str = r#"{"t":1.4,"type":"tap","key":"general"},{"t":1.9,"type":"tap","key":"m2"},{"t":2.5,"type":"tap","key":"session-heading-edit"}"#;
+
+#[test]
+fn an_agents_character_is_edited_from_its_conversation() {
+    let fixture = Fixture::projects(&["p1"]).with_agents();
+    let edit = format!(r#"{EDIT_ANNIE},{{"t":3.2,"type":"tap","key":"general-edit-text:annie:character"}},{{"t":3.4,"type":"key","name":"a","cmd":true}},{{"t":3.6,"type":"type","text":"You are dry."}}"#);
+    let typed = run_in_fresh("edit-character", &format!("[{edit}]"), fixture.clone(), Some("s1"), "4.6");
+    assert!(typed.has_key("general-edit-agent:knuth"), "every agent can be edited, Knuth too");
+    assert!(typed.has_text("Applies from the next conversation"), "{:?}", typed.texts());
+    let saved = run_in_fresh("edit-character-saved", &format!(r#"[{edit},{{"t":4.6,"type":"tap","key":"general-edit-save"}}]"#), fixture.clone(), Some("s1"), "5.6");
+    let put = saved.requests.iter().find(|r| r.starts_with("PUT /api/general/agents/annie/character")).expect("the character is saved");
+    assert!(put.contains("You are dry.") && !put.contains("You are warm.") && put.contains("\"revision\":\"r1\""), "{put}");
+    assert_eq!(saved.keyed("general-edit-save").unwrap()["disabled"], true, "nothing is left to save");
+    let asked = run_in_fresh("edit-unsaved", &format!(r#"[{edit},{{"t":4.6,"type":"key","name":"Escape"}}]"#), fixture.clone(), Some("s1"), "5.4");
+    assert!(asked.has_key("general-edit-discard") && asked.has_key("general-edit-keep"), "Escape asks before it loses words: {:?}", asked.texts());
+    let gone = run_in_fresh("edit-discarded", &format!(r#"[{edit},{{"t":4.6,"type":"key","name":"Escape"}},{{"t":5.2,"type":"tap","key":"general-edit-discard"}}]"#), fixture, Some("s1"), "6.0");
+    assert!(!gone.has_key("general-edit-agents"));
+    assert!(!gone.requests.iter().any(|r| r.starts_with("PUT ")));
+}
+
+#[test]
+fn an_agents_memory_is_read_and_a_change_it_made_itself_is_not_lost_silently() {
+    let fixture = Fixture::projects(&["p1"]).with_changing_memory();
+    let edit = format!(r#"{EDIT_ANNIE},{{"t":3.0,"type":"tap","key":"general-edit-memory"}}"#);
+    let read = run_in_fresh("edit-memory", &format!("[{edit}]"), fixture.clone(), Some("s1"), "4.0");
+    assert!(read.elements.iter().any(|e| e.to_string().contains("Likes tea")), "the memory is shown");
+    let typed = format!(r#"{edit},{{"t":3.6,"type":"tap","key":"general-edit-text:annie:memory"}},{{"t":3.8,"type":"key","name":"a","cmd":true}},{{"t":4.0,"type":"type","text":"Likes milk"}},{{"t":5.0,"type":"tap","key":"general-edit-save"}}"#);
+    let conflict = run_in_fresh("edit-memory-conflict", &format!("[{typed}]"), fixture.clone(), Some("s1"), "6.0");
+    assert!(conflict.has_text("It changed while you were editing."), "{:?}", conflict.texts());
+    assert!(conflict.elements.iter().any(|e| e.to_string().contains("Likes milk")), "the typed words stay");
+    fixture.memory_saves.store(0, Ordering::SeqCst);
+    let mine = run_in_fresh("edit-memory-mine", &format!(r#"[{typed},{{"t":6.0,"type":"tap","key":"general-edit-save"}}]"#), fixture, Some("s1"), "7.0");
+    let puts: Vec<_> = mine.requests.iter().filter(|r| r.starts_with("PUT /api/general/agents/annie/memory")).collect();
+    assert_eq!(puts.len(), 2, "{puts:?}");
+    assert!(puts[1].contains("\"revision\":\"r2\"") && puts[1].contains("Likes milk"), "{puts:?}");
 }
 
 #[test]

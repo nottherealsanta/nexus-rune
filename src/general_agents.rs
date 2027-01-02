@@ -2,7 +2,7 @@
 //! conversation picker, and the empty General list. An older Core has no route: nothing is shown.
 
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
-use rune_kit::{Dialog, Kit};
+use rune_kit::{ButtonVariant, Dialog, Kit};
 use serde_json::{Value, json};
 
 use crate::app::State;
@@ -297,7 +297,16 @@ pub fn picker_dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
     if usable.is_empty() && broken_is_empty(&s.model) {
         list = list.child(text("No agents are available.").font(BASE).color(t.secondary).py(12.0).key("general-picker-empty"));
     }
-    let footer = crate::dialog_footer::bar(t, Some("↑↓ move · enter start · esc close"), vec![]);
+    let footer = crate::dialog_footer::bar(t, Some("↑↓ move · enter start · esc close"), vec![
+        crate::dialog_footer::button("Edit agents", ButtonVariant::Ghost)
+            .on_press(|s: &mut State| {
+                let first = s.general_picker.as_ref().and_then(|p| s.model.general.offerable().get(p.idx).map(|a| a.id.clone()))
+                    .or_else(|| s.model.general.agents.first().map(|a| a.id.clone()));
+                if let Some(id) = first { crate::general_edit::open(s, &id); }
+            }).build(k).key("general-edit-open"),
+        crate::dialog_footer::button("New agent", ButtonVariant::Ghost)
+            .on_press(crate::general_edit::open_new).build(k).key("general-new-open"),
+    ]);
     let body = col().w_full().px(16.0).pb(8.0).gap(4.0).child(list);
     Dialog::new("general-picker", "New conversation").open(true).width(460.0).fit()
         .on_close(|s: &mut State| { s.general_picker = None; s.model.bump(); })
@@ -325,12 +334,18 @@ pub fn empty_view(s: &State, t: &Tokens) -> Option<El> {
         .child(rows))
 }
 
-/// The heading above a General agent's conversation: its name.
+/// The heading above a General agent's conversation: its name, and the way to its character and memory.
 pub fn conversation_heading(s: &State, id: &str, t: &Tokens) -> Option<El> {
     let ses = s.model.sessions.get(id)?;
     let name = s.model.general_agent_title(ses)?;
+    let agent = ses.general_agent.clone().filter(|id| s.model.general.agents.iter().any(|a| a.id == *id));
+    let edit = agent.map(|agent| row().key("session-heading-edit").h(22.0).px(8.0).center_y().radius(crate::metrics::RADIUS_CONTROL).hover_fill(t.hover)
+        .role("button").label(format!("Edit {name}'s character and memory"))
+        .child(text("Edit").font(META).color(t.muted))
+        .on_press(move |s: &mut State| crate::general_edit::open(s, &agent)));
     Some(row().key("session-heading").w_full().h(28.0).px(12.0).center_y().fill(t.canvas)
-        .child(text(name).key("session-heading-name").font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0)))
+        .child(text(name).key("session-heading-name").font(BASE).color(t.secondary).truncate().grow(1.0).shrink().min_w(0.0))
+        .children(edit))
 }
 
 #[cfg(test)]

@@ -399,6 +399,7 @@ pub struct State {
     pub turn_picker: Option<crate::commands::TurnPicker>,
     /// The General New conversation picker, while open.
     pub general_picker: Option<crate::general_agents::PickerState>,
+    pub general_edit: crate::general_edit::Editor,
     /// Each timeline's measured layout for the message rail and scroll bar, by scroll key.
     pub rail: HashMap<String, crate::timeline_rail::Measure>,
     pub timeline_scrolls: std::rc::Rc<std::cell::RefCell<crate::scroll_follow::Memory>>,
@@ -677,6 +678,7 @@ impl State {
             wait_note: None,
             turn_picker: None,
             general_picker: None,
+            general_edit: Default::default(),
             rail: HashMap::new(),
             timeline_scrolls: Default::default(),
             first_prompt_sessions: HashSet::new(),
@@ -2257,7 +2259,7 @@ pub fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn leader_allowed(s: &State) -> bool {
     s.centre == Centre::Session
         && crate::terminal::active_id(s).is_none()
-        && s.palette.is_none() && s.quick_open.is_none() && s.switcher.is_none() && s.turn_picker.is_none() && s.general_picker.is_none() && s.picker.is_none()
+        && s.palette.is_none() && s.quick_open.is_none() && s.switcher.is_none() && s.turn_picker.is_none() && s.general_picker.is_none() && !s.general_edit.open && s.picker.is_none()
         && s.inspector.is_none() && s.projects_overview.is_none() && !s.resources.open
         && s.row_menu.is_none() && !s.usage_open && s.needs.is_none() && !s.onboarding.open && s.image_edit.is_none()
         && s.btw.is_none() && !s.automations.open && !s.scheduled.open
@@ -2287,6 +2289,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         crate::general_agents::picker_key(s, ev, tx);
         return true;
     }
+    if crate::general_edit::key(s, ev) { return true; }
     if crate::commands::palette_unfocused_key(s, ev, tx) { return true; }
     // The alert's full text and the retry history are top layers (`alert.dismiss` / `alert.cancel`).
     if let Some(a) = s.alerts.detail.clone() {
@@ -2398,7 +2401,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::commands::dispatch_waiting_key(s, ev, tx) { return true; }
     // With no control focused and no overlay or Settings in the way, the timeline's keys act
     // (NSH's `timelineKeysActive`).
-    let modal = s.centre != Centre::Session || s.palette.is_some() || s.quick_open.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.general_picker.is_some()
+    let modal = s.centre != Centre::Session || s.palette.is_some() || s.quick_open.is_some() || s.switcher.is_some() || s.turn_picker.is_some() || s.general_picker.is_some() || s.general_edit.open
         || s.picker.is_some() || s.inspector.is_some() || s.projects_overview.is_some()
         || s.resources.open || s.row_menu.is_some() || s.usage_open || s.needs.is_some() || s.onboarding.open || s.image_edit.is_some()
         || s.btw.is_some() || s.automations.open || s.scheduled.open

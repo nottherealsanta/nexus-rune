@@ -371,6 +371,7 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
     crate::quick_open::dialog(s, k, t, &mut layer);
     crate::commands::turn_picker_dialog(s, k, t, &mut layer);
     crate::general_agents::picker_dialog(s, k, t, &mut layer);
+    crate::general_edit::dialog(s, k, t, &mut layer);
     crate::projects_overview::dialog(s, k, t, &mut layer);
     crate::resources_ui::dialog(s, k, t, &mut layer);
     crate::context_detail::dialog(s, k, t, (w, h), &mut layer);
@@ -4049,7 +4050,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         // Only the model name gives way; the agent and effort are short words that stay whole.
         keyed(if kind == pickers::Kind::Model { control.shrink().min_w(0.0) } else { control }, s.is_phone())
     };
-    let agent_name = rows::capitalise(&agent);
+    let agent_name = pickers::agent_file_name(s).unwrap_or_else(|| rows::capitalise(&agent));
     let effort_name = if effort.is_empty() { "default".to_owned() } else { effort };
     let mut selectors = row().grow(1.0).shrink().min_w(0.0).center_y().gap(crate::metrics::SPACE_1)
         .child(pick(pickers::Kind::Agent, "Change agent",
