@@ -1237,6 +1237,15 @@ pub(crate) fn running_shells_mark(id: &str, t: &Tokens) -> El {
         .dot_cycle(DotCycle { view: SHELL_MARK_SIDE, color: t.accent, fps: SHELL_PULSE_FPS, dots: shell_dots(), essential: false })
 }
 
+/// Browser tabs the session and its descendants have open.
+pub(crate) fn open_tabs(s: &State, id: &str) -> usize {
+    s.resources.tabs.iter().filter(|tab| s.model.in_tree(&tab.session, id)).count()
+}
+
+pub(crate) fn open_tabs_label(tabs: usize) -> String {
+    format!("{tabs} browser {}", if tabs == 1 { "tab" } else { "tabs" })
+}
+
 /// A row's one mark, in the TUI's order: waiting, running, failed, unread. An idle session has none.
 fn status_slot(s: &State, ses: &Session, k: &Kit, t: &Tokens) -> Option<El> {
     let (m, id) = (&s.model, ses.id.as_str());
@@ -1303,8 +1312,8 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
     let title = s.model.row_title(ses, "Untitled");
     let show_shells = show_running_shells(ses.running_shells, m.busy(&ses.id));
     let mark = status_slot(s, ses, k, t);
-    // The second line says where the work is, when that is not the main checkout, and how many subagents it
-    // has. Without either the title is centred in a row of the same height.
+    // The second line says where the work is, when that is not the main checkout, and how many browser tabs and
+    // subagents it has. Without any the title is centred in a row of the same height.
     let mut line2 = row().w_full().h(18.0).pl(23.0).gap(5.0).center_y();
     let mut full = snippet.is_some();
     if let Some(agent) = agent {
@@ -1321,7 +1330,14 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
             .font(META).color(detail_color).truncate().grow(1.0).shrink().min_w(0.0).key("search-snippet"));
     }
     if snippet.is_none() { line2 = line2.child(el().grow(1.0)); }
-    let agents = subagent_count(m, &ses.id, !s.is_live());
+    let (tabs, agents) = (open_tabs(s, &ses.id), subagent_count(m, &ses.id, !s.is_live()));
+    if tabs > 0 {
+        full = true;
+        // Seven more than the line's gap keeps the count apart from the subagents' after it.
+        line2 = line2.child(row().key(format!("row-tabs-{}", ses.id)).gap(5.0).center_y().pr(if agents.is_some() { 7.0 } else { 0.0 })
+            .child(glyph(&ic::WEB, 12.0, detail_color))
+            .child(text(tabs.to_string()).font(MONO).color(detail_color)));
+    }
     if let Some((working, total)) = agents {
         full = true;
         let ink = if focused { t.accent } else if working > 0 { t.text } else { t.muted };
@@ -1357,6 +1373,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
         });
     let mut label = format!("{title}, {state}");
     if show_shells { label.push_str(&format!(", {}", running_shells_label(ses.running_shells))); }
+    if tabs > 0 { label.push_str(&format!(", {}", open_tabs_label(tabs))); }
     if let Some((working, total)) = agents { label.push_str(&format!(", {working} of {total} subagents working")); }
     let unread = m.is_unread(&ses.id) && !m.busy(&ses.id);
     let mut r = col().key(ses.id.clone()).w_full().min_h(SESSION_ROW).justify_center().px(10.0).py(6.0).radius(crate::metrics::RADIUS_SMALL).role("button").focusable(true).no_focus_ring().label(label).focus_selected(selected).hover_group()

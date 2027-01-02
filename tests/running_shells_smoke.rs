@@ -1,5 +1,6 @@
 //! The left sidebar's idle background-shell mark against a fake Core: shown under the status icon on
-//! an unopened idle row, absent on busy, unread and ordinary rows, and aligned like the rows beside it.
+//! an unopened idle row, absent on busy, unread and ordinary rows, and aligned like the rows beside it;
+//! and the browser tab count on the second line of rows whose session tree has tabs open.
 //! `NEXUS_RUNE_SNAP_DIR` keeps a screenshot of every run.
 
 use std::io::{Read, Write};
@@ -23,13 +24,24 @@ fn session(id: &str, title: &str, status: &str, running_shells: Option<u64>, att
 }
 
 fn sessions() -> Vec<Value> {
+    let mut child = session("s_child", "Subagent with a tab", "idle", None, None);
+    child["parent_id"] = json!("s_both");
     vec![
         session("s_shells", "Shells running", "idle", Some(2), None),
         session("s_plain", "Ordinary row", "idle", None, None),
         session("s_unread", "Unread row", "idle", None, Some(json!({"state":"finished","since":1.0,"reason":"","session_id":"s_unread"}))),
         session("s_busy", "Busy row", "busy", Some(3), None),
         session("s_open", "Open session", "idle", None, None),
+        session("s_tabs", "Tabs open", "idle", None, None),
+        session("s_busytabs", "Busy with a tab", "busy", None, None),
+        session("s_both", "Shell and tabs", "idle", Some(1), None),
+        child,
     ]
+}
+
+fn tabs() -> Value {
+    let tab = |id: &str, session: &str| json!({"id":id,"session":session,"browser":"nexus","title":"Page","url":"https://example.com","mode":"own"});
+    json!({"tabs":[tab("t1", "s_tabs"), tab("t2", "s_tabs"), tab("t3", "s_busytabs"), tab("t4", "s_both"), tab("t5", "s_child")]})
 }
 
 fn answer(mut stream: TcpStream, setup: Setup) {
@@ -64,6 +76,7 @@ fn answer(mut stream: TcpStream, setup: Setup) {
         "/api/agent" => json!({"agents":[{"name":"build","mode":"primary"}]}),
         "/api/project/p1/worktrees" => json!({"worktrees":[{"path":"/tmp/nexus-rune-shells","branch":"main","main":true}]}),
         "/api/manager" => json!({"enabled":false}),
+        "/api/browser/tabs" => tabs(),
         "/api/session/s_open/open" => json!({"session":session("s_open", "Open session", "idle", None, None),
             "messages":[{"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":"hello"}]}],
             "messages_more":false,"turns":[],"starting":null}),
@@ -145,6 +158,26 @@ fn shell_mark_shows_on_an_unopened_idle_row_and_keeps_text_aligned() {
         assert!((a.0 - b.0).abs() < 0.01 && (a.0 - c.0).abs() < 0.01, "{theme}: title x moved: {a:?} {b:?} {c:?}");
         assert!((a.1 - b.1).abs() < 0.01 && (a.1 - c.1).abs() < 0.01, "{theme}: title y moved: {a:?} {b:?} {c:?}");
         assert!((a.2 - b.2).abs() < 0.01 && (a.2 - c.2).abs() < 0.01, "{theme}: row height changed: {a:?} {b:?} {c:?}");
+    }
+}
+
+#[test]
+fn browser_tabs_show_apart_from_the_shell_mark() {
+    for (name, theme) in [("light-browser-tabs", "light"), ("dark-browser-tabs", "dark")] {
+        let tree = run(name, theme, Setup::default());
+        let label = |id: &str| find(&tree, id).unwrap()["label"].as_str().unwrap().to_owned();
+        for (id, count) in [("s_tabs", "2 browser tabs"), ("s_busytabs", "1 browser tab"), ("s_both", "2 browser tabs")] {
+            assert!(find(&tree, &format!("row-tabs-{id}")).is_some(), "{theme}: no tab count on {id}");
+            assert!(label(id).contains(count), "{theme}: {}", label(id));
+        }
+        for absent in ["s_shells", "s_plain", "s_unread", "s_busy", "s_open"] {
+            assert!(find(&tree, &format!("row-tabs-{absent}")).is_none(), "{theme}: unexpected tab count on {absent}");
+            assert!(!label(absent).contains("browser"), "{theme}: {}", label(absent));
+        }
+        assert!(label("s_both").contains("shell running"), "{theme}: {}", label("s_both"));
+        let (shell, tab) = (rect(&tree, "row-running-shells-s_both"), rect(&tree, "row-tabs-s_both"));
+        assert!(shell[0] + shell[2] < tab[0], "{theme}: shell mark {shell:?} and tab count {tab:?} overlap");
+        assert_eq!(rect(&tree, "s_tabs")[3], rect(&tree, "s_plain")[3], "{theme}: row height changed");
     }
 }
 

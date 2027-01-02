@@ -104,7 +104,7 @@ pub(crate) fn work_color(s: &State, v: &Value, t: &Tokens) -> rune::Color {
 /// What the ticket's session and its subagents keep open: running shells and browser tabs.
 fn open_work(s: &State, v: &Value) -> (u64, usize) {
     let Some(ses) = v["session"]["id"].as_str().and_then(|id| s.model.sessions.get(id)) else { return (0, 0) };
-    (ses.running_shells, s.resources.tabs.iter().filter(|tab| s.model.in_tree(&tab.session, &ses.id)).count())
+    (ses.running_shells, crate::ui::open_tabs(s, &ses.id))
 }
 
 fn scope_tickets<'a>(tickets: &'a [Value], all: bool, project: Option<&str>) -> Vec<&'a Value> {
@@ -558,7 +558,7 @@ fn card(s: &State, k: &Kit, t: &Tokens, v: &Value) -> El {
         if busy { ", working" } else { "" }
     );
     if shells > 0 { label.push_str(&format!(", {}", crate::ui::running_shells_label(shells))); }
-    if tabs > 0 { label.push_str(&format!(", {tabs} browser {}", if tabs == 1 { "tab" } else { "tabs" })); }
+    if tabs > 0 { label.push_str(&format!(", {}", crate::ui::open_tabs_label(tabs))); }
     let body = col().gap(3.0).px(13.0).py(11.0).radius(m::RADIUS_CARD)
         .border(1.0, if selected { t.secondary } else { t.border })
         .child(head)
