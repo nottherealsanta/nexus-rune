@@ -118,7 +118,7 @@ fn light_tokens() -> Tokens {
         highlight: c("#111111"), band: c("#ffffff"), card: c("#ffffff"), scrollbar: c("#c4c4c4"),
         agents: ["#905200", "#2459ac", "#6743ae", "#396a30", "#126d5d", "#9a405a", "#23687f", "#735d0c"].map(c),
         rail_collision: ["#253f68", "#1e5149", "#623141", "#55451b", "#46346a", "#304d29"].map(c),
-        contrast: c("#262626"), on_contrast: c("#FCFCFC"), live: c("#d2d2d2"),
+        contrast: c("#262626"), on_contrast: c("#FCFCFC"), live: c("#e6e6e6"),
     }
 }
 

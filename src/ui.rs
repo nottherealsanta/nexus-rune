@@ -1270,7 +1270,7 @@ fn chat_row(s: &State, ses: &Session, selected: bool, t: &Tokens) -> El {
             .truncate().shrink().min_w(0.0).key(format!("row-agent-{}", ses.id)))
         .child(el().grow(1.0))
         .child(text(time).font(META).color(detail_color));
-    let mut r = col().key(ses.id.clone()).w_full().min_h(m::HEIGHT_TOUCH).px(m::SPACE_3).py(m::SPACE_1)
+    let mut r = col().key(ses.id.clone()).w_full().min_h(SESSION_ROW).justify_center().px(m::SPACE_3).py(m::SPACE_1)
         .radius(m::RADIUS_CONTROL).role("button").focusable(true).no_focus_ring().focus_selected(selected).label(label).hover_group()
         .child(title_line).child(detail_line)
         .on_focus_change(move |s: &mut State, on, _| {
@@ -1288,6 +1288,9 @@ fn chat_row(s: &State, ses: &Session, selected: bool, t: &Tokens) -> El {
     r
 }
 
+/// Every row in the sessions list is this high, with or without a second line.
+const SESSION_ROW: f32 = 50.0;
+
 fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, agent: Option<&str>, k: &Kit, t: &Tokens) -> El {
     let m = &s.model;
     let focused = s.session_list_focused && s.focused_session_row.as_deref().map_or(selected, |id| id == ses.id);
@@ -1296,7 +1299,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
     let show_shells = show_running_shells(ses.running_shells, m.busy(&ses.id));
     let mark = status_slot(s, ses, k, t);
     // The second line says where the work is, when that is not the main checkout, and how many subagents it
-    // has. Without either the row is one line.
+    // has. Without either the title is centred in a row of the same height.
     let mut line2 = row().w_full().h(18.0).pl(23.0).gap(5.0).center_y();
     let mut full = snippet.is_some();
     if let Some(agent) = agent {
@@ -1351,7 +1354,7 @@ fn session_row(s: &State, ses: &Session, selected: bool, snippet: Option<&str>, 
     if show_shells { label.push_str(&format!(", {}", running_shells_label(ses.running_shells))); }
     if let Some((working, total)) = agents { label.push_str(&format!(", {working} of {total} subagents working")); }
     let unread = m.is_unread(&ses.id) && !m.busy(&ses.id);
-    let mut r = col().key(ses.id.clone()).w_full().px(10.0).py(6.0).radius(crate::metrics::RADIUS_SMALL).role("button").focusable(true).no_focus_ring().label(label).focus_selected(selected).hover_group()
+    let mut r = col().key(ses.id.clone()).w_full().min_h(SESSION_ROW).justify_center().px(10.0).py(6.0).radius(crate::metrics::RADIUS_SMALL).role("button").focusable(true).no_focus_ring().label(label).focus_selected(selected).hover_group()
         .child(row().w_full().h(20.0).gap(8.0).center_y()
             .child(el().w(15.0).h(20.0).center().children(mark))
             .child(text(title).font(if unread { BASE_BOLD } else if selected { BASE_MED } else { BASE }).color(if focused { t.accent } else if selected { t.highlight } else { t.text })
@@ -5749,7 +5752,7 @@ mod sidebar_tests {
     }
 
     #[test]
-    fn an_idle_row_is_one_line_without_a_mark() {
+    fn rows_are_one_height_and_an_idle_row_has_no_mark() {
         let _guard = lock();
         let mut s = listed(crate::fmt::now());
         s.project = Some("p".into());
@@ -5758,8 +5761,9 @@ mod sidebar_tests {
         let shown = |key: &str| rt.elements().into_iter().any(|e| e.key.as_deref() == Some(key));
         assert!(shown("row-status-busy") && shown("row-status-asks"));
         assert!(!shown("row-status-idle"), "an idle session has no mark");
-        let (idle, busy) = (rect(&rt, "idle")[3], rect(&rt, "busy")[3]);
-        assert!(idle < busy, "only the session with subagents has a second line: {idle} {busy}");
+        assert!(shown("row-subagents-busy") && !shown("row-subagents-idle"), "only one of them has a second line");
+        let heights = ["asks", "busy", "idle"].map(|id| rect(&rt, id)[3]);
+        assert_eq!(heights, [SESSION_ROW; 3]);
     }
 
     fn runtime(width: f32) -> rune::Runtime<State> {

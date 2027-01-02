@@ -313,7 +313,7 @@ fn sessions_page(s: &State, k: &Kit, t: &Tokens, top: f32, w: f32) -> El {
             ids.sort_by(|a, b| m.is_failed(b).cmp(&m.is_failed(a)).then_with(|| since(b).total_cmp(&since(a))));
         }
         entries.push(SessionEntry::head(g.id, g.title, ids.len()));
-        entries.extend(ids.iter().map(|id| SessionEntry::row(s, id)));
+        entries.extend(ids.iter().map(|id| SessionEntry::row(id)));
     }
     if !entries.is_empty() { content = content.child(sessions_rows(entries, *t, w, offline)); }
     let mut body = col().w_full().grow(1.0).min_h(0.0);
@@ -369,12 +369,13 @@ impl SessionEntry {
         Self { key: key.clone(), kind: SessionEntryKind::Head { key, title, count }, estimate: 40.0 }
     }
 
-    fn row(s: &State, id: &str) -> Self {
-        let full = s.model.sessions.get(id).is_some_and(|ses|
-            s.row_place(&ses.project_id, &ses.directory).is_some() || crate::ui::subagent_count(&s.model, id, !s.is_live()).is_some());
-        Self { key: id.to_owned(), kind: SessionEntryKind::Row { id: id.to_owned() }, estimate: if full { 59.0 } else { TARGET } }
+    fn row(id: &str) -> Self {
+        Self { key: id.to_owned(), kind: SessionEntryKind::Row { id: id.to_owned() }, estimate: session_row_height() }
     }
 }
+
+/// Every session row is as high as one with a second line: the padding and gap, then a title and a place line.
+fn session_row_height() -> f32 { 19.0 + (22.0 + 19.0) * crate::phone_device::text_scale() }
 
 /// The Sessions list's windowed entries, following `timeline_window::list`.
 fn sessions_rows(entries: Vec<SessionEntry>, t: Tokens, w: f32, offline: bool) -> El {
@@ -455,7 +456,7 @@ fn project_time(s: &State, ses: &crate::model::Session, at: f64) -> String {
 }
 
 /// A session: its title, project and time, and a second line only when it works outside the main checkout or
-/// has subagents. The same rule as the desktop's row.
+/// has subagents. Every row has the same height. The same rules as the desktop's row.
 fn session_row(s: &State, id: &str, t: &Tokens, offline: bool) -> El {
     let m = &s.model;
     let Some(ses) = m.sessions.get(id) else { return el().key(id.to_owned()) };
@@ -479,7 +480,7 @@ fn session_row(s: &State, id: &str, t: &Tokens, offline: bool) -> El {
     let mut label = format!("{title}, {state}");
     if let Some((working, total)) = crate::ui::subagent_count(m, id, offline) { label.push_str(&format!(", {working} of {total} subagents working")); }
     let oid = id.to_owned();
-    col().key(id.to_owned()).w_full().child(col().key("open").w_full().min_h(TARGET).pl(style::EDGE).pr(style::RIGHT).py(9.0).gap(1.0).justify_center()
+    col().key(id.to_owned()).w_full().child(col().key("open").w_full().min_h(session_row_height()).pl(style::EDGE).pr(style::RIGHT).py(9.0).gap(1.0).justify_center()
         .role("button").label(label)
         .press_fill(t.hover)
         .child(line)

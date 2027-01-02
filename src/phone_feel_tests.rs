@@ -105,6 +105,7 @@ fn a_tap_pushes_and_back_pops_without_overshoot() {
     settle(&mut rt);
     assert_eq!(rt.state.phone.page, Page::Sessions);
     assert!(rect(&rt, "phone-under").is_none());
+    frames(&mut rt, 15); // the list mounts its last overscan row a tenth of a second later
     assert_eq!(rt.next_wake(), None, "idle");
 }
 
