@@ -3166,10 +3166,12 @@ fn assistant_markdown_segment(s: &State, scope: &str, offset: usize, body: &str,
 
 fn thought_row(s: &State, th: &Thought, t: &Tokens) -> El {
     let key = th.key.clone();
-    let open = s.is_open(&th.key, th.running);
+    // While it arrives a thought shows its last lines, or all of them once expanded.
+    let full = s.is_open(&th.key, false);
+    let open = full || th.running;
     let preview = th.text.trim().lines().next().unwrap_or_default().replace("**", "");
     let mut head = row().w_full().min_h(24.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
-        .label(format!("Thought, {}", if open { "collapse" } else { "expand" }))
+        .label(format!("Thought, {}", if full { "collapse" } else { "expand" }))
         .child(row_icon(glyph(&ic::DIAMOND, 9.0, t.muted)))
         .child(text(if th.running { "Thinking" } else { "Thought" }).font(BASE).color(t.muted));
     if !open && !preview.is_empty() {
@@ -3179,19 +3181,50 @@ fn thought_row(s: &State, th: &Thought, t: &Tokens) -> El {
     let head = head.on_press(move |s: &mut State| s.toggle(&key));
     let mut c = col().w_full().child(head);
     if open {
-        c = c.child(text(th.text.trim().to_owned()).font(BASE.italic()).color(t.muted).wrap().selectable(true).pl(22.0).pr(16.0).py(4.0));
+        let line = 20.0;
+        let tail = LIVE_TAIL as f32 * line;
+        let measured = s.groups.height(&th.key).unwrap_or(0.0);
+        let hidden = if full { 0 } else { ((measured - tail) / line).round().max(0.0) as usize };
+        if hidden > 0 {
+            let label = format!("… {hidden} earlier line{}", if hidden == 1 { "" } else { "s" });
+            c = c.child(row().w_full().pl(18.0).child(earlier(label, &th.key, t)));
+        }
+        let measure = th.key.clone();
+        let body = text(th.text.trim().to_owned()).key("thought-text").font(BASE.italic()).color(t.muted).wrap().selectable(true).w_full()
+            .on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
+                if s.groups.height(&measure) == Some(h) { tx.live_only(); return; }
+                s.groups.measured(&measure, h);
+                // The count above the lines follows the wrapped height.
+                s.ui_version += 1;
+            });
+        let mut shown = col().key("thought-lines").w_full();
+        if !full { shown = shown.max_h(tail).justify_end().clip_soft(0.0); }
+        c = c.child(col().w_full().pl(22.0).pr(16.0).py(4.0).child(shown.child(body)));
     }
     c
 }
 
+/// Members of a running group, and lines of a thought still arriving, that show until expanded.
+const LIVE_TAIL: usize = 5;
+
+/// The quiet `… N earlier` line above a clipped tail; pressing it expands `key`.
+fn earlier(label: String, key: &str, t: &Tokens) -> El {
+    let key = key.to_owned();
+    row().key("earlier").h(20.0).px(4.0).center_y().radius(3.0).hover_fill(t.hover).role("button").label(format!("{label}, show all"))
+        .child(text(label).font(META).color(t.muted))
+        .on_press(move |s: &mut State| s.toggle(&key))
+}
+
 fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, summary: &str, diff: Option<(usize, usize)>, denied: usize, failed: usize, window_w: f32, k: &Kit, t: &Tokens) -> El {
-    // NSH's default: waiting stays open; open while running (unless detail is low), always at high detail.
-    let open = waiting || s.is_open(key, s.detail == "high" || (running && s.detail != "low"));
+    // Expanded (`full`) shows every member; waiting always is, high detail is by default. A running
+    // group that is not expanded keeps its last members in view instead of folding, except at low detail.
+    let full = waiting || s.is_open(key, s.detail == "high");
+    let open = full || (running && s.detail != "low");
     let k2 = key.to_owned();
     let animate = !s.system_reduced_motion.get() && !crate::activity::config_reduced_motion(s.config.as_ref());
     let mut head = row().key(format!("{key}:toggle")).w_full().min_h(28.0).center_y().radius(3.0).hover_fill(t.hover).role("button")
-        .label(format!("{summary}, {}", if open { "collapse" } else { "expand" }))
-        .child(row_icon(text(if open { "⏷" } else { "⏵" }).font(META).color(t.muted)));
+        .label(format!("{summary}, {}", if full { "collapse" } else { "expand" }))
+        .child(row_icon(text(if full { "⏷" } else { "⏵" }).font(META).color(t.muted)));
     if running {
         head = head.child(working_label(summary, animate, t));
     } else {
@@ -3228,18 +3261,18 @@ fn activity(s: &State, key: &str, items: &[Item], running: bool, waiting: bool, 
         head = head.child(text(format!(" · {denied} denied")).font(META).color(t.muted));
     }
     let head = head.on_press(move |s: &mut State| s.toggle(&k2));
-    let shape = s.groups.observe(key, open, items.len(), animate);
+    // Going between the last members and all of them changes the height like a new member does.
+    let shape = s.groups.observe(key, open, items.len() * 2 + usize::from(running && full), animate);
     let mut c = col().w_full().px(16.0).py(4.0).instant_changes().child(head);
     if open || shape != crate::group_motion::Shape::Rest {
-        // A running group keeps its last five members unless opened on purpose.
-        let hidden = if running && !waiting && !s.toggled.contains(key) { items.len().saturating_sub(5) } else { 0 };
+        let hidden = if running && !full { items.len().saturating_sub(LIVE_TAIL) } else { 0 };
         let measure = key.to_owned();
         let mut list = col().key("members").w_full().ml(7.0).pl(14.0).mt(2.0).border_sides([0.0, 0.0, 0.0, 1.0], t.border.alpha(0.5))
             .on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
                 s.groups.measured(&measure, h);
                 tx.live_only();
             });
-        if hidden > 0 { list = list.child(text(format!("… {hidden} earlier")).font(META).color(t.muted).key("earlier").pl(4.0)); }
+        if hidden > 0 { list = list.child(earlier(format!("… {hidden} earlier"), key, t)); }
         for item in &items[hidden..] {
             let el = match item {
                 Item::Tool(tool) => tool_row(s, tool, window_w, k, t),
@@ -4759,6 +4792,47 @@ mod tests {
         height_after(&mut rt, &mut clock, 3);
         rt.click("group:toggle");
         assert_eq!(height_after(&mut rt, &mut clock, 2), vec![134.0, 134.0], "reduced motion snaps open");
+    }
+
+    #[test]
+    fn a_running_group_toggles_between_its_last_five_members_and_all_of_them() {
+        let mut rt = group_runtime();
+        GROUP.with(|g| *g.borrow_mut() = (8, 7));
+        rt.update(|s, _| { s.ui_version += 1; });
+        let mut clock = 0.0;
+        let mut members = |rt: &mut rune::Runtime<State>| {
+            for _ in 0..20 { clock += 1.0 / 60.0; frame_at(rt, clock); }
+            (0..8).filter(|i| rt.elements().iter().any(|e| e.key.as_deref() == Some(format!("tool:{i}").as_str()))).count()
+        };
+        assert_eq!(members(&mut rt), 5);
+        rt.click("group:toggle");
+        assert_eq!(members(&mut rt), 8);
+        rt.click("group:toggle");
+        assert_eq!(members(&mut rt), 5, "a running group never folds to nothing");
+        rt.click("earlier");
+        assert_eq!(members(&mut rt), 8);
+    }
+
+    #[test]
+    fn a_thought_still_arriving_shows_its_last_five_lines_until_expanded() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (900.0, 800.0), || unreachable!(), |_, _| rune::el()));
+        let state = State::new(app.handle());
+        let render = |s: &State, _: &mut rune::Cx<State>| {
+            let lines: Vec<String> = (0..12).map(|i| format!("line {i}")).collect();
+            let th = Thought { key: "th".into(), text: lines.join("\n"), running: true };
+            col().w(900.0).h(800.0).child(thought_row(s, &th, &crate::theme::tokens(false)).key("thought"))
+        };
+        let mut rt = rune::Runtime::new(state, render, (900.0, 800.0), rune::Env::new(false, 1.0));
+        let rect = |rt: &rune::Runtime<State>, key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect);
+        for i in 0..4 { rt.frame(f64::from(i) * 0.1); }
+        let (lines, body) = (rect(&rt, "thought-lines").unwrap(), rect(&rt, "thought-text").unwrap());
+        assert_eq!((lines[3], body[3]), (100.0, 240.0));
+        assert_eq!(lines[1] + lines[3], body[1] + body[3], "the newest lines show");
+        assert!(rect(&rt, "earlier").is_some());
+        rt.click("earlier");
+        for i in 4..8 { rt.frame(f64::from(i) * 0.1); }
+        assert_eq!(rect(&rt, "thought-lines").unwrap()[3], 240.0);
+        assert!(rect(&rt, "earlier").is_none());
     }
 
     #[test]

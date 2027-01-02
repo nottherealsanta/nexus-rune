@@ -80,6 +80,9 @@ impl Groups {
     pub fn measured(&self, key: &str, h: f32) {
         self.natural.borrow_mut().insert(key.to_owned(), h);
     }
+
+    /// The height last recorded by [`Groups::measured`].
+    pub fn height(&self, key: &str) -> Option<f32> { self.natural.borrow().get(key).copied() }
 }
 
 /// Advance every running motion to the frame clock. True while any is moving or just finished,
