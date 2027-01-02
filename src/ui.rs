@@ -905,7 +905,11 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             .child(text("Search").font(BASE).color(t.muted).grow(1.0).truncate())
             .child(text("⌘K").font(META).color(t.muted))
             .on_press(|s: &mut State, tx: &mut Tx| crate::panes::open_switcher(s, tx));
-        let find = row().key("find").w_full().gap(m::SPACE_1).center_y().child(search).child(add);
+        let archived = el().key("show-archived").size(m::HEIGHT_COMPACT, m::HEIGHT_COMPACT).center().radius(m::RADIUS_SMALL).role("button").label("Show archived").help("Show Archived")
+            .fill(if s.show_archived { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
+            .on_press(|s: &mut State| { s.show_archived = !s.show_archived; s.model.bump(); })
+            .child(glyph(&ic::ARCHIVE, 16.0, if s.show_archived { t.violet } else { t.muted }));
+        let find = row().key("find").w_full().gap(m::SPACE_1).center_y().child(search).child(archived).child(add);
         let head = col().key("head").w_full().pl(m::SPACE_1).pr(m::SPACE_2).pt(6.0).pb(2.0).gap(6.0).child(find);
 
         let mut list = col().w_full().pl(m::SPACE_1).pr(m::SPACE_2).pb(8.0);
@@ -929,16 +933,6 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
         };
         let chats: Vec<&crate::model::Session> = if general { m.chat_roots(s.show_archived) } else { Vec::new() };
         let empty = scoped.is_empty() && chats.is_empty();
-        let archive_toggle = |key: String| el().key(key).w(24.0).h(16.0).center().radius(crate::metrics::RADIUS_SMALL).role("button").label("Show archived").help("Show Archived")
-            .fill(if s.show_archived { t.row_selected } else { rune::Color::TRANSPARENT }).hover_fill(t.hover)
-            .on_press(|s: &mut State| { s.show_archived = !s.show_archived; s.model.bump(); })
-            .child(glyph(&ic::ARCHIVE, 14.0, if s.show_archived { t.violet } else { t.muted }));
-        let mut toggle_placed = false;
-        if empty {
-            list = list.child(row().key("archived-only").w_full().pt(10.0).px(14.0).pb(4.0).center_y().justify_end()
-                .child(archive_toggle("show-archived".into())));
-            toggle_placed = true;
-        }
         for (pid, name, roots) in scoped {
             if s.phone.all_projects && !general {
                 list = list.child(row().key(format!("h-{pid}")).w_full().px(14.0).pt(10.0).pb(4.0).gap(6.0).center_y()
@@ -949,9 +943,8 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
                 if group.archived_rule { list = list.child(el().key(format!("archived-rule-{pid}")).w_full().h(1.0).my(4.0).fill(t.border)); }
                 let mut header = row().key(format!("date-{pid}-{index}")).w_full().pt(13.0).px(10.0).pb(4.0).center_y()
                     .child(text(group.title).font(META_MED).color(t.muted).grow(1.0));
-                // The states are counted; the dates are not, and the first of them holds the archive switch.
+                // The states are counted; the dates are not.
                 if group.state { header = header.label(format!("{}, {}", group.title, group.rows.len())).child(text(group.rows.len().to_string()).font(META).color(t.muted)); }
-                else if !toggle_placed { header = header.child(archive_toggle("show-archived".into())); toggle_placed = true; }
                 list = list.child(header);
                 for ses in group.rows {
                     let agent_name = general.then(|| m.general_agent_name(ses));
@@ -966,10 +959,6 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
             for ses in chats {
                 list = list.child(chat_row(s, ses, sel.as_deref() == Some(ses.id.as_str()), t));
             }
-        }
-        if !toggle_placed {
-            list = list.child(row().key("archived-only").w_full().pt(10.0).px(14.0).pb(4.0).center_y().justify_end()
-                .child(archive_toggle("show-archived".into())));
         }
         if empty && s.show_archived {
             list = list.child(text("No archived sessions").font(BASE).color(t.muted).key("empty").padding(16.0));
@@ -5771,6 +5760,21 @@ mod sidebar_tests {
             "approvals": [{"id": "a", "session_id": "asks", "tool": "bash", "args": {"command": "ls"}}], "questions": []
         }));
         s
+    }
+
+    #[test]
+    fn show_archived_stands_between_search_and_new_session_above_the_groups() {
+        let _guard = lock();
+        let mut s = listed(crate::fmt::now());
+        s.project = Some("p".into());
+        let mut rt = rune::Runtime::new(s, view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let els = rt.elements();
+        let rect = |key: &str| els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect;
+        let (archived, new, list) = (rect("show-archived"), rect("new"), rect("idle"));
+        assert!((archived[1] - new[1]).abs() < 1.0 && archived[0] < new[0], "{archived:?} {new:?}");
+        assert!(archived[1] + archived[3] <= list[1]);
+        assert_eq!(els.iter().filter(|e| e.key.as_deref() == Some("show-archived")).count(), 1);
     }
 
     #[test]
