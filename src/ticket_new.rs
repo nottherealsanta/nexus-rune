@@ -8,6 +8,7 @@ use serde_json::json;
 
 use crate::app::State;
 use crate::net;
+use crate::start_choice::{self, Slot};
 use crate::theme::Tokens;
 use crate::metrics as m;
 use crate::ui::{BASE, BASE_MED, META};
@@ -24,6 +25,8 @@ pub struct TicketNew {
     /// Chosen project id; `None` is **No project**.
     pub project: Option<String>,
     pub worktree: bool,
+    /// The agent, model and effort the ticket is created with.
+    pub choice: start_choice::Choice,
     pub busy: bool,
     pub error: Option<String>,
     pub project_select: SelectState,
@@ -37,6 +40,7 @@ impl Default for TicketNew {
             goal: TextEdit::new(""),
             project: None,
             worktree: false,
+            choice: Default::default(),
             busy: false,
             error: None,
             project_select: SelectState::default(),
@@ -115,6 +119,8 @@ pub fn open(s: &mut State, tx: &mut Tx) {
     s.ticket_new.open = true;
     s.ticket_new.error = None;
     s.ticket_new.project_select = SelectState::default();
+    start_choice::reopen(s, &Slot::New);
+    start_choice::ensure(s, &Slot::New);
     s.model.bump();
     tx.focus_when_shown("ticket-new-title", false);
 }
@@ -124,12 +130,16 @@ pub fn close(s: &mut State) {
     if s.ticket_new.busy {
         return;
     }
+    if crate::pickers::drop_start(s) {
+        return;
+    }
     let dictating = crate::compose::leave_dictation(s);
     if !has_draft(s) && !dictating {
         s.ticket_new.title = TextEdit::new("");
         s.ticket_new.goal = TextEdit::new("");
         s.ticket_new.project = None;
         s.ticket_new.worktree = false;
+        s.ticket_new.choice = Default::default();
     }
     s.ticket_new.open = false;
     s.ticket_new.error = None;
@@ -160,6 +170,7 @@ pub fn key(s: &mut State, ev: &KeyEvent) -> bool {
 /// Close the dialog, show the new ticket selected on the board, and switch to All projects when
 /// the current scope hides it. On the phone the new ticket's page opens over the list.
 fn finish_create(s: &mut State, id: &str, project_id: Option<&str>) {
+    crate::pickers::drop_start(s);
     s.ticket_new = TicketNew::default();
     if s.is_phone() {
         s.phone.page = crate::phone::Page::Board;
@@ -248,6 +259,9 @@ pub fn submit(s: &mut State, start: bool) {
     }
     if let Some(p) = project {
         body["project"] = json!(p);
+        for (key, value) in start_choice::fields(s, &Slot::New) {
+            body[key] = value;
+        }
     }
     if worktree {
         body["run_in"] = json!("worktree");
@@ -301,6 +315,7 @@ fn project_select(s: &State, choices: &[SelectOption], current: &str) -> Select 
                 s.ticket_new.worktree = false;
             }
             s.ticket_new.error = None;
+            start_choice::ensure(s, &Slot::New);
             s.model.bump();
         })
 }
@@ -387,6 +402,11 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
     let enabled = can_create(s);
     let has_project = s.ticket_new.project.is_some();
+    let mut over = Vec::new();
+    if has_project {
+        // The chips' own inset keeps their words in line with the title.
+        body = body.child(row().w_full().ml(-m::SPACE_2).child(start_choice::chips(s, &Slot::New, s.ticket_new.busy, k, t, &mut over)));
+    }
     let mut actions = vec![answer("ticket-new-create", "Create", !has_project, enabled, false, t)];
     if has_project { actions.push(answer("ticket-new-create-start", "Create and start", true, enabled, true, t)); }
     let mic = crate::ui::dictation_mic_button(s, t, k, "ticket-new-mic", "Dictate the ticket", 32.0, 18.0, s.ticket_new.busy);
@@ -408,6 +428,7 @@ pub fn dialog(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) {
 
     // Built after the dialog so the listbox is layered above it.
     project_select(s, &choices, &current).build_overlay(k, layer);
+    layer.append(&mut over);
 }
 
 /// `ticket.new`: open the New ticket dialog from any desktop/web view, or the phone's sheet.

@@ -4039,7 +4039,7 @@ fn composer_in(s: &State, id: Option<&str>, t: &Tokens, dark: bool, overlay: Opt
         let mut control = row().h(crate::metrics::HEIGHT_COMPACT).px(picker_pad).gap(crate::metrics::SPACE_1).center_y();
         if opens {
             control = control.radius(crate::metrics::RADIUS_CONTROL).role("button").label(label.to_owned())
-                .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind) { t.row_selected } else { rune::Color::TRANSPARENT })
+                .fill(if s.picker.as_ref().is_some_and(|p| p.kind == kind && p.target == pickers::Target::Composer) { t.row_selected } else { rune::Color::TRANSPARENT })
                 .hover_fill(t.hover).child(body)
                 .on_press(move |s: &mut State, tx: &mut Tx| pickers::open(s, kind, tx));
             if !tight { control = control.child(text("⌄").font(META).color(t.muted)); }

@@ -13,6 +13,7 @@ use crate::app::{self, State};
 use crate::icons as ic;
 use crate::metrics as m;
 use crate::net::{self, StreamMsg};
+use crate::start_choice::Slot;
 use crate::theme::Tokens;
 use crate::ui::{BASE, BASE_MED, META, META_MED, MONO};
 
@@ -48,6 +49,8 @@ pub struct Panel {
     pub drafts: HashMap<String, TextEdit>,
     pub chosen: HashMap<String, Option<usize>>,
     pub comments: HashMap<String, TextEdit>,
+    /// The agent, model and effort picked for a start, by ticket.
+    pub choices: HashMap<String, crate::start_choice::Choice>,
     pub menu_open: bool,
     pub delete_confirm: bool,
     /// Show the whole log, not only its latest entries.
@@ -75,6 +78,7 @@ impl Default for Panel {
             drafts: HashMap::new(),
             chosen: HashMap::new(),
             comments: HashMap::new(),
+            choices: HashMap::new(),
             menu_open: false,
             delete_confirm: false,
             log_all: false,
@@ -168,6 +172,7 @@ pub(crate) fn kind_words(kind: &str) -> &'static str {
 
 /// Clear the panel's open ticket, keeping drafts and loaded pictures by ticket id.
 pub(crate) fn close(s: &mut State) {
+    crate::pickers::drop_start(s);
     let p = &mut s.board.panel;
     p.open = false;
     p.id = None;
@@ -215,8 +220,20 @@ pub(crate) fn open_ticket(s: &mut State, id: &str) {
     p.drafts.entry(id.to_owned()).or_insert_with(|| TextEdit::new(""));
     p.chosen.entry(id.to_owned()).or_insert(None);
     p.comments.entry(id.to_owned()).or_insert_with(|| TextEdit::new(""));
+    if !same {
+        crate::start_choice::reopen(s, &Slot::Ticket(id.to_owned()));
+    }
     load_detail(s);
     s.model.bump();
+}
+
+/// The open ticket's detail arrived: ask what its start would use, or drop a list that no longer applies.
+fn plan_start(s: &mut State, id: &str) {
+    if s.board.panel.detail.as_ref().is_some_and(crate::start_choice::starts_session) {
+        crate::start_choice::ensure(s, &Slot::Ticket(id.to_owned()));
+    } else {
+        crate::pickers::drop_start(s);
+    }
 }
 
 /// Read the open ticket's detail; a deletion (404) closes the panel.
@@ -238,6 +255,7 @@ pub(crate) fn load_detail(s: &mut State) {
                 s.board.panel.error = None;
                 s.board.panel.action_error = None;
                 start_images(s, &id, &v);
+                plan_start(s, &id);
             }
             Err(e) if e.status == Some(404) => {
                 close(s);
@@ -395,6 +413,7 @@ fn mutation(
                     if let Some(detail) = detail_from_response(&v) {
                         s.board.panel.detail = Some(detail.clone());
                         start_images(s, &id, &detail);
+                        plan_start(s, &id);
                     } else {
                         load_detail(s);
                     }
@@ -427,11 +446,9 @@ fn mutation(
 pub(crate) fn send_start(s: &mut State, id: &str, directory: Option<String>) {
     let detail = s.board.panel.detail.clone().unwrap_or_else(|| json!({}));
     let text = s.board.panel.drafts.get(id).map(|d| d.text.trim().to_owned()).unwrap_or_default();
-    let mut body = json!({});
-    for field in ["agent", "model", "effort", "run_in"] {
-        if let Some(v) = detail.get(field).filter(|v| !v.is_null()) {
-            body[field] = v.clone();
-        }
+    let mut body = Value::Object(crate::start_choice::fields(s, &Slot::Ticket(id.to_owned())));
+    if let Some(v) = detail.get("run_in").filter(|v| !v.is_null()) {
+        body["run_in"] = v.clone();
     }
     if let Some(dir) = directory {
         body["directory"] = json!(dir);
@@ -1045,6 +1062,9 @@ fn state_line(s: &State, id: &str, v: &Value, k: &Kit, t: &Tokens) -> El {
 
 /// Close what lies over the ticket first, then the ticket.
 fn dismiss(s: &mut State) {
+    if crate::pickers::drop_start(s) {
+        return;
+    }
     let p = &mut s.board.panel;
     if p.preview.take().is_some() || std::mem::take(&mut p.menu_open) || std::mem::take(&mut p.delete_confirm) {
         s.model.bump();
@@ -1058,8 +1078,9 @@ fn open_session(s: &mut State, id: &str) {
     app::open_session(s, id.to_owned());
 }
 
-/// The one thing to do next, with a message for it: start, continue, or look at the session at work.
-fn next_step(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> Option<El> {
+/// The one thing to do next, with a message for it: start, continue, or look at the session at work. Where it
+/// creates a session, its agent, model and effort stand before the button.
+fn next_step(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens, over: &mut Vec<El>) -> Option<El> {
     let off = s.board.panel.busy;
     let status = d["status"].as_str().unwrap_or("todo");
     let idc = id.to_owned();
@@ -1080,9 +1101,14 @@ fn next_step(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> Option<El> 
     };
     let placeholder = if status == "todo" { "Anything to add before it starts?" } else { "Say what to do next" };
     let left = if message { answer_box(s, id, k, placeholder, "Message", t) } else { el() };
-    Some(col().key("board-panel-actions").w_full().gap(8.0)
-        .child(row().w_full().gap(10.0).items_end().child(el().grow(1.0).shrink().min_w(0.0).child(left)).child(button))
-        .children(problems(s, t)))
+    let step = col().key("board-panel-actions").w_full().gap(8.0);
+    let step = if message && crate::start_choice::starts_session(d) {
+        let chips = crate::start_choice::chips(s, &Slot::Ticket(id.to_owned()), off, k, t, over);
+        step.child(left).child(row().w_full().gap(10.0).center_y().justify_end().child(chips).child(button))
+    } else {
+        step.child(row().w_full().gap(10.0).items_end().child(el().grow(1.0).shrink().min_w(0.0).child(left)).child(button))
+    };
+    Some(step.children(problems(s, t)))
 }
 
 /// Why the last action did not go through.
@@ -1232,7 +1258,7 @@ pub fn modal(s: &State, k: &Kit, t: &Tokens, window_w: f32, layer: &mut Vec<El>)
         }),
     };
     // A question is answered where it stands; anything else has its next step below.
-    let next = detail.filter(|d| !broken && d["needs_you"].is_null()).and_then(|d| next_step(s, &id, d, k, t));
+    let next = detail.filter(|d| !broken && d["needs_you"].is_null()).and_then(|d| next_step(s, &id, d, k, t, &mut over));
     Dialog::new("ticket", if title.is_empty() { "Ticket".to_owned() } else { title })
         .open(true)
         .width(MODAL_W)

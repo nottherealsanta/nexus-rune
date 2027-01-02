@@ -90,7 +90,14 @@ fn answer(mut conn: TcpStream, core: Arc<Mutex<Core>>) {
     match (method.as_str(), bare.as_str()) {
         (_, "/api/info") => json(&mut conn, "200 OK", r#"{"pid":4242,"home":"/tmp/nexus-rune-ticket/home"}"#),
         (_, "/api/snapshot") => json(&mut conn, "200 OK", SNAPSHOT),
-        (_, "/api/model") => json(&mut conn, "200 OK", r#"{"models":[]}"#),
+        (_, "/api/model") => json(&mut conn, "200 OK", r#"{"models":[
+            {"ref":"copilot/gpt-6-luna","name":"GPT-6 Luna","context":1050000,"efforts":["low","medium","high"]},
+            {"ref":"codex/gpt-6","name":"GPT-6","context":1050000,"efforts":["low","high","xhigh"]}]}"#),
+        ("POST", "/api/draft/context") => {
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            let (model, effort) = (v["model"].as_str().unwrap_or("copilot/gpt-6-luna"), v["effort"].as_str().unwrap_or("medium"));
+            json(&mut conn, "200 OK", &serde_json::json!({"agent": v["agent"].as_str().unwrap_or("build"), "session": {"model": model, "effort": effort}}).to_string());
+        }
         (_, "/api/config") => json(&mut conn, "200 OK", r#"{"values":{},"revision":"rev1"}"#),
         (_, "/api/manager") => json(&mut conn, "200 OK", r#"{"enabled":false}"#),
         (_, "/api/voice") => json(&mut conn, "200 OK", r#"{"stt":{"state":"absent","repo":"org/speech","size":1000}}"#),
@@ -290,6 +297,20 @@ fn no_project_hides_the_worktree_choice_and_create_and_start_and_switches_scope_
         "the scope switched to All projects: {:?}", r.requests
     );
     assert!(r.keyed("board-card-NEX-14"), "{:?}", r.texts());
+}
+
+#[test]
+fn the_picked_model_and_effort_are_created_with_the_ticket() {
+    let pick = format!(r#"{} ,{{"t":4.7,"type":"tap","key":"ticket-new-model"}},{{"t":5.2,"type":"tap","key":"item-codex/gpt-6"}},
+        {{"t":5.7,"type":"tap","key":"ticket-new-effort"}}]"#, &filled(2.2)[..filled(2.2).len()-1]);
+    let r = run("choice-open", "1200x800", "light", &pick, "6.4", Options::default());
+    assert!(r.keyed("item-xhigh") && r.keyed("ticket-new-title"), "{:?}", r.texts());
+    let submit = format!(r#"{} ,{{"t":6.2,"type":"tap","key":"item-xhigh"}},{{"t":6.8,"type":"tap","key":"ticket-new-create-start"}}]"#, &pick[..pick.len()-1]);
+    let r = run("choice-start", "1200x800", "light", &submit, "8.0", Options::default());
+    let body = &r.bodies("POST", "/api/ticket")[0];
+    assert_eq!((&body["agent"], &body["model"], &body["effort"]),
+        (&serde_json::Value::Null, &serde_json::json!("codex/gpt-6"), &serde_json::json!("xhigh")));
+    assert!(r.asked("POST", "/api/ticket/NEX-14/start"));
 }
 
 #[test]

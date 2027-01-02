@@ -289,7 +289,19 @@ fn serve(mut conn: TcpStream, seen: Arc<Mutex<Seen>>) {
                             {{"id":"p2","name":"search","path":"/tmp/nexus-rune-search","position":1,"status":"current","created":1.0}}],
                 "sessions":[{sessions}],"running":[],"approvals":[],"questions":[]}}"#));
         }
-        (_, "/api/model") => write_json(&mut conn, "200 OK", r#"{"models":[]}"#),
+        (_, "/api/model") => write_json(&mut conn, "200 OK", r#"{"models":[
+            {"ref":"copilot/gpt-6-luna","name":"GPT-6 Luna","context":1050000,"efforts":["low","medium","high"]},
+            {"ref":"codex/gpt-6","name":"GPT-6","context":1050000,"efforts":["low","high","xhigh"]}]}"#),
+        ("GET", "/api/agent") => write_json(&mut conn, "200 OK",
+            r#"{"agents":[{"name":"build","mode":"primary","source":"builtin","description":"Changes code."},{"name":"plan","mode":"primary","source":"builtin","description":"Plans first."},{"name":"scout","mode":"subagent"}]}"#),
+        // As Core plans it: the fields asked for, else the agent's remembered model.
+        ("POST", "/api/draft/context") => {
+            let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            let agent = req["agent"].as_str().unwrap_or("build");
+            let model = req["model"].as_str().unwrap_or(if agent == "plan" { "codex/gpt-6" } else { "copilot/gpt-6-luna" });
+            write_json(&mut conn, "200 OK", &json!({"agent": agent, "model": model,
+                "session": {"model": model, "effort": req["effort"].as_str().unwrap_or("medium")}}).to_string());
+        }
         (_, "/api/config") => write_json(&mut conn, "200 OK", r#"{"values":{},"revision":"rev1"}"#),
         (_, "/api/manager") => write_json(&mut conn, "200 OK", r#"{"enabled":false}"#),
         ("GET", "/api/ticket") => {
@@ -513,6 +525,54 @@ fn a_global_ticket_starts_in_the_rail_project_with_its_directory() {
     let r = run("global-start", "1440x900", "light", script, "4.2", Scenario::default());
     let body = r.body("POST", "/api/ticket/GEN-1/start");
     assert_eq!(body["directory"], "/tmp/nexus-rune-smoke");
+}
+
+#[test]
+fn a_start_shows_cores_agent_model_and_effort_and_sends_only_what_was_picked() {
+    let pre = run("panel-start-defaults", "1440x900", "light", &open_script("NEX-7", ""), "3.2", Scenario::default());
+    for want in ["Build", "GPT-6 Luna", "medium"] { assert!(pre.has_text(want), "missing {want:?}: {:?}", pre.texts); }
+    let (effort, start) = (pre.rect("board-panel-effort"), pre.rect("board-panel-start"));
+    assert!(effort[0] + effort[2] <= start[0] && (effort[1] + effort[3] / 2.0 - start[1] - start[3] / 2.0).abs() < 2.0,
+        "the choice stands beside Start: {effort:?} {start:?}");
+    let r = run("start-untouched", "1440x900", "light", &open_script("NEX-7", r#",{"t":3.0,"type":"tap","key":"board-panel-start"}"#), "4.0", Scenario::default());
+    assert_eq!(r.body("POST", "/api/ticket/NEX-7/start"), json!({"run_in": "checkout"}), "a default stays Core's to choose");
+
+    let pick = r#",{"t":2.8,"type":"tap","key":"board-panel-agent"},{"t":3.3,"type":"tap","key":"item-plan"},
+        {"t":3.9,"type":"tap","key":"board-panel-effort"},{"t":4.3,"type":"tap","key":"item-xhigh"}"#;
+    let picked = run("panel-start-picked", "1440x900", "dark", &open_script("NEX-7", pick), "5.0", Scenario::default());
+    for want in ["Plan", "GPT-6", "xhigh"] { assert!(picked.texts.iter().any(|x| x == want), "missing {want:?}: {:?}", picked.texts); }
+    let more = format!(r#"{pick},{{"t":4.8,"type":"tap","key":"board-panel-start"}}"#);
+    let r = run("start-picked", "1440x900", "light", &open_script("NEX-7", &more), "5.8", Scenario::default());
+    assert_eq!(r.body("POST", "/api/ticket/NEX-7/start"), json!({"agent": "plan", "effort": "xhigh", "run_in": "checkout"}));
+}
+
+#[test]
+fn the_start_model_list_filters_picks_by_keyboard_and_closes_before_the_ticket() {
+    let open = r#",{"t":2.8,"type":"tap","key":"board-panel-model"}"#;
+    for (name, size, theme) in [("panel-start-models-1440-dark", "1440x900", "dark"), ("panel-start-models-760-light", "760x700", "light")] {
+        let r = run(name, size, theme, &open_script("NEX-7", open), "3.8", Scenario::default());
+        assert!(r.keyed("picker-input") && r.keyed("item-codex/gpt-6"), "{name}: {:?}", r.texts);
+    }
+    let keys = format!(r#"{open},{{"t":3.4,"type":"type","text":"codex"}},{{"t":4.4,"type":"key","name":"Enter"}},{{"t":4.9,"type":"tap","key":"board-panel-start"}}"#);
+    let r = run("start-model-keys", "1440x900", "light", &open_script("NEX-7", &keys), "5.8", Scenario::default());
+    assert_eq!(r.body("POST", "/api/ticket/NEX-7/start")["model"], "codex/gpt-6");
+
+    let esc = format!(r#"{open},{{"t":3.5,"type":"key","name":"Escape"}}"#);
+    let r = run("start-model-esc", "1440x900", "light", &open_script("NEX-7", &esc), "4.2", Scenario::default());
+    assert!(!r.keyed("picker-input") && r.keyed("board-panel"), "Escape closes only the list");
+    let twice = format!(r#"{esc},{{"t":4.1,"type":"key","name":"Escape"}}"#);
+    let r = run("start-model-esc-twice", "1440x900", "light", &open_script("NEX-7", &twice), "4.8", Scenario::default());
+    assert!(!r.keyed("board-panel") && r.keyed("board-page"), "the next Escape closes the ticket");
+    let outside = format!(r#"{open},{{"t":3.5,"type":"tap","key":"board-panel-title"}}"#);
+    let r = run("start-model-outside", "1440x900", "light", &open_script("NEX-7", &outside), "4.2", Scenario::default());
+    assert!(!r.keyed("picker-input") && r.keyed("board-panel"), "a press outside closes only the list");
+}
+
+#[test]
+fn continuing_an_idle_session_offers_no_agent_or_model() {
+    let r = run("continue-idle", "1440x900", "light", &open_script("SRC-6", ""), "3.2", Scenario::default());
+    assert!(r.keyed("board-panel-continue"), "{:?}", r.texts);
+    assert!(!r.keyed("board-panel-choice"), "its session keeps its own");
 }
 
 #[test]

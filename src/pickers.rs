@@ -27,6 +27,10 @@ pub struct DraftChoice {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind { Model, Agent, Effort }
 
+/// What a choice applies to: the composer (the open session, else the draft), or a ticket about to start.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target { Composer, Start(crate::start_choice::Slot) }
+
 #[derive(Clone, Debug, Default)]
 pub struct PickItem {
     pub id: String,
@@ -39,6 +43,7 @@ pub struct PickItem {
 
 pub struct Picker {
     pub kind: Kind,
+    pub target: Target,
     pub query: TextEdit,
     pub idx: usize,
     pub items: Vec<PickItem>,
@@ -131,12 +136,39 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
         if k == kind && s.picker.is_none() && crate::fmt::now() - at < 0.6 { return; }
     }
     if s.picker.as_ref().is_some_and(|p| p.kind == kind) { s.picker = None; settle(s, tx); tx.focus("composer", false); return; }
-    let (agent, model, effort) = current(s);
-    let mut p = Picker { kind, query: TextEdit::new(""), idx: 0, items: Vec::new(), note: None };
+    let ses = s.model.selected().and_then(|id| s.model.sessions.get(id));
+    let child = ses.is_some_and(|x| x.parent_id.is_some());
+    let project = ses.map(|x| x.project_id.clone()).or_else(|| s.project.clone()).unwrap_or_default();
+    show(s, Target::Composer, kind, current(s), child, project);
+    s.phone.sheet.reset();
+    settle(s, tx);
+    tx.focus("picker-input", false);
+}
+
+/// Open a list for the agent, model or effort a ticket starts with.
+pub fn open_start(s: &mut State, slot: &crate::start_choice::Slot, kind: Kind, tx: &mut Tx) {
+    let target = Target::Start(slot.clone());
+    if s.picker.as_ref().is_some_and(|p| p.kind == kind && p.target == target) { return dismiss(s, tx); }
+    let project = crate::start_choice::project(s, slot).unwrap_or_default();
+    show(s, target, kind, crate::start_choice::current(s, slot), false, project);
+    s.model.bump();
+    tx.instant();
+    tx.focus_when_shown("picker-input", false);
+}
+
+/// Forget an open list of a ticket start whose form or ticket is going away.
+pub fn drop_start(s: &mut State) -> bool {
+    if !s.picker.as_ref().is_some_and(|p| p.target != Target::Composer) { return false; }
+    s.picker = None;
+    s.model.bump();
+    true
+}
+
+fn show(s: &mut State, target: Target, kind: Kind, (agent, model, effort): (String, String, String), child: bool, project: String) {
+    let mut p = Picker { kind, target: target.clone(), query: TextEdit::new(""), idx: 0, items: Vec::new(), note: None };
     match kind {
         Kind::Model => {
             let favs = favorites(s);
-            let child = s.model.selected().and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.parent_id.is_some());
             for r in &s.catalog_order {
                 let Some(c) = s.catalog.get(r).filter(|c| !c.zmx || child) else { continue };
                 p.items.push(PickItem {
@@ -155,18 +187,19 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
             let efforts = s.catalog.get(&model).map(|c| c.efforts.clone()).filter(|e| !e.is_empty())
                 .unwrap_or_else(|| vec!["low".into(), "medium".into(), "high".into()]);
             p.items = efforts.into_iter().map(|e| PickItem { current: e == effort, id: e.clone(), label: e, hint: String::new(), detail: vec![], favorite: false }).collect();
-            p.items.push(PickItem { id: String::new(), label: "(default)".into(), hint: "follow the agent/provider".into(), current: effort.is_empty(), detail: vec![], favorite: false });
+            // A ticket's start has no way to ask for the default over the ticket's own effort.
+            if target == Target::Composer {
+                p.items.push(PickItem { id: String::new(), label: "(default)".into(), hint: "follow the agent/provider".into(), current: effort.is_empty(), detail: vec![], favorite: false });
+            }
             p.idx = p.items.iter().position(|i| i.current).unwrap_or(0);
         }
         Kind::Agent => {
             p.note = Some("loading…".into());
-            let project = s.model.selected().and_then(|id| s.model.sessions.get(id)).map(|x| x.project_id.clone()).or_else(|| s.project.clone()).unwrap_or_default();
-            let sub = s.model.selected().and_then(|id| s.model.sessions.get(id)).is_some_and(|x| x.parent_id.is_some());
             net::send(&s.handle, "GET", format!("/api/agent?project={project}"), None, move |s: &mut State, r, _| {
-                let Some(p) = s.picker.as_mut().filter(|p| p.kind == Kind::Agent) else { return };
+                let Some(p) = s.picker.as_mut().filter(|p| p.kind == Kind::Agent && p.target == target) else { return };
                 match r {
                     Ok(v) => {
-                        p.items = eligible(&v, sub).into_iter().map(|a| {
+                        p.items = eligible(&v, child).into_iter().map(|a| {
                             let st = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
                             let name = st("name");
                             PickItem { hint: [st("source"), st("mode")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "),
@@ -177,13 +210,11 @@ pub fn open(s: &mut State, kind: Kind, tx: &mut Tx) {
                     }
                     Err(e) => { p.items.clear(); p.note = Some(e); }
                 }
+                s.model.bump();
             });
         }
     }
     s.picker = Some(p);
-    s.phone.sheet.reset();
-    settle(s, tx);
-    tx.focus("picker-input", false);
 }
 
 /// Agents that can own this conversation: `all`, or `primary` for a root and `subagent` for a child.
@@ -252,8 +283,17 @@ fn choose(s: &mut State, tx: &mut Tx, id: Option<String>) {
     let Some(p) = s.picker.take() else { return };
     let id = id.or_else(|| { let v = shown(&p); v.get(p.idx.min(v.len().saturating_sub(1))).map(|i| i.id.clone()) });
     settle(s, tx);
-    tx.focus("composer", false);
-    if let Some(id) = id { apply(s, p.kind, id); }
+    match p.target {
+        Target::Composer => {
+            tx.focus("composer", false);
+            if let Some(id) = id { apply(s, p.kind, id); }
+        }
+        Target::Start(slot) => {
+            tx.focus(crate::start_choice::chip_key(&slot, p.kind), false);
+            if let Some(id) = id { crate::start_choice::pick(s, &slot, p.kind, id); }
+            s.model.bump();
+        }
+    }
 }
 
 /// The cache-warning text of `GET …/switch-cost` (K9), or `None` when nothing cached would be lost.
@@ -357,12 +397,14 @@ fn apply_now_with(s: &mut State, kind: Kind, value: String, token: Option<u64>) 
     });
 }
 
-/// Close the picker without choosing. Focus goes back to the composer unless the user has put it on
-/// another surface: only an empty focus or the picker's own filter field counts as "nowhere else".
+/// Close the picker without choosing. Focus goes back to the composer (or the ticket's chip) unless the user
+/// has put it on another surface: only an empty focus or the picker's own filter field counts as "nowhere else".
 pub fn dismiss(s: &mut State, tx: &mut Tx) {
-    if s.picker.take().is_none() { return; }
+    let Some(p) = s.picker.take() else { return };
     settle(s, tx);
-    if tx.focused().is_none() || tx.focus_within("picker-input") || tx.focus_within("composer") { tx.focus("composer", false); }
+    let back = match &p.target { Target::Composer => "composer".to_owned(), Target::Start(slot) => crate::start_choice::chip_key(slot, p.kind) };
+    if p.target != Target::Composer { s.model.bump(); }
+    if tx.focused().is_none() || tx.focus_within("picker-input") || tx.focus_within("composer") { tx.focus(back, false); }
 }
 
 /// The phone's sheet slides; the desktop's list comes and goes at once.
@@ -383,14 +425,28 @@ fn picker_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// The inline list over the composer: filter header, scannable rows, and footer/detail when present.
+pub(crate) fn title(kind: Kind) -> &'static str {
+    match kind { Kind::Model => "Change model", Kind::Agent => "Change agent", Kind::Effort => "Reasoning effort" }
+}
+
+/// The inline list over the composer.
 pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
+    let p = s.picker.as_ref().filter(|p| p.target == Target::Composer)?;
+    if s.is_phone() {
+        let items = shown(p);
+        return Some(phone_sheet(s, k, t, title(p.kind), &items, p.idx.min(items.len().saturating_sub(1))));
+    }
+    let card = picker_body(s, k, t)?.radius(m::RADIUS_CARD).fill(t.raised).border(1.0, t.border).on_any_press(press_outside);
+    Some(k.elevate(card, &k.elevation.floating))
+}
+
+/// The list itself: filter header, scannable rows, and footer/detail when present.
+pub(crate) fn picker_body(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
     let p = s.picker.as_ref()?;
     let items = shown(p);
     let total = items.len();
     let idx = p.idx.min(total.saturating_sub(1));
-    let title = match p.kind { Kind::Model => "Change model", Kind::Agent => "Change agent", Kind::Effort => "Reasoning effort" };
-    if s.is_phone() { return Some(phone_sheet(s, k, t, title, &items, idx)); }
+    let title = title(p.kind);
     let input = TextInput::new(&p.query).placeholder("Filter…").label(title).text_style(BASE)
         .plain().leading_icon(&crate::icons::SEARCH).leading_icon_size(14.0).height(m::HEIGHT_COMPACT).width(None)
         .on_edit(|s: &mut State| match s.picker.as_mut() { Some(p) => &mut p.query, None => &mut s.picker_idle_query })
@@ -428,7 +484,7 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
         list = list.child(if on { line.fill(t.row_selected) } else if it.current { line.fill(t.panel).hover_fill(t.hover) } else { line.hover_fill(t.hover) });
     }
     let matches = format!("{total} {}", if total == 1 { "match" } else { "matches" });
-    let mut card = col().w_full().radius(m::RADIUS_CARD).fill(t.raised).border(1.0, t.border).py(m::POPOVER_PADDING)
+    let mut card = col().w_full().py(m::POPOVER_PADDING)
         .child(row().key("head").w_full().px(m::CARD_PADDING).pb(m::SPACE_2).gap(m::SPACE_2).center_y()
             .child(text(title).font(META).color(t.muted))
             .child(row().key("picker-search").w_full().grow(1.0).shrink().min_w(0.0).h(m::HEIGHT_COMPACT)
@@ -444,8 +500,6 @@ pub fn picker_view(s: &State, k: &Kit, t: &Tokens) -> Option<El> {
             .child(text(if p.kind == Kind::Model { "↑↓ move · enter select · tab favorite · esc close" } else { "↑↓ move · tab/enter accept · esc close" }).font(META).color(t.muted).grow(1.0).shrink().min_w(0.0))
             .child(text(pos).font(META).color(t.muted)));
     }
-    let card = card.on_any_press(press_outside);
-    let card = k.elevate(card, &k.elevation.floating);
     Some(card)
 }
 
@@ -554,6 +608,7 @@ mod tests {
         };
         let mut p = Picker {
             kind: Kind::Model,
+            target: Target::Composer,
             query: TextEdit::new("claude-sonnet-5.5"),
             idx: 0,
             items: vec![

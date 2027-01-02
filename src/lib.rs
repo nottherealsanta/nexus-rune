@@ -117,6 +117,7 @@ pub mod resources;
 pub mod resources_ui;
 pub mod retry_notices;
 pub mod scroll_follow;
+pub mod start_choice;
 pub mod starting_context;
 pub mod status;
 pub mod terminal;
