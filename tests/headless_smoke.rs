@@ -2825,7 +2825,7 @@ fn ask_reload_restores_pending_and_does_not_restore_answered_wait() {
 /// Run the built client at `size`, opening `session` first and replaying `script`; read the tree back.
 fn run_client(name: &str, size: &str, session: Option<&str>, script: Option<&str>, at: &str) -> Run {
     /* let (url, log) = fake_core(if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-modal-") { manager_modal_body } else if name.starts_with("manager-menu-last") { manager_menu_last_body } else if name.starts_with("manager-reduced-working") { manager_reduced_working_body } else if name.starts_with("manager-reduced") { manager_reduced_body } else if name.starts_with("manager-working") { manager_working_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body }); */
-    let (url, log) = fake_core_named(name, if name.starts_with("shared-stale") { shared_stale_body } else if name.starts_with("shared-empty") { shared_empty_body } else if name.starts_with("shared-") { shared_body } else if name.starts_with("waits-") { waits_body } else if name.starts_with("failgroup-") { failed_working_body } else if name.starts_with("rail-dense") { rail_dense_body } else if name.starts_with("sidebarsec-") { sidebar_section_body } else if name.starts_with("link-folder-") { link_folder_body } else if name.starts_with("subagentsec-deep") { subagent_deep_body } else if name.starts_with("subagentsec-") { subagent_section_body } else if name.starts_with("wake-elsewhere-") { wake_elsewhere_body } else if name.starts_with("wake-error-") { wake_error_body } else if name.starts_with("wake-") { wake_body } else if name.starts_with("automation-approval-") { automation_approval_body } else if name.starts_with("pwa-settings-") { pwa_settings_body } else if name.starts_with("phone-refresh") { phone_refresh_body } else if name.starts_with("phone-design-") { phone_design_body } else if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-system") { link_system_body } else if name.starts_with("link-fail") { link_fail_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-modal-") { manager_modal_body } else if name.starts_with("manager-menu-last") { manager_menu_last_body } else if name.starts_with("manager-reduced-working") { manager_reduced_working_body } else if name.starts_with("manager-reduced") { manager_reduced_body } else if name.starts_with("manager-working") { manager_working_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
+    let (url, log) = fake_core_named(name, if name.starts_with("rail-marks-") { rail_marks_body } else if name.starts_with("shared-stale") { shared_stale_body } else if name.starts_with("shared-empty") { shared_empty_body } else if name.starts_with("shared-") { shared_body } else if name.starts_with("waits-") { waits_body } else if name.starts_with("failgroup-") { failed_working_body } else if name.starts_with("rail-dense") { rail_dense_body } else if name.starts_with("sidebarsec-") { sidebar_section_body } else if name.starts_with("link-folder-") { link_folder_body } else if name.starts_with("subagentsec-deep") { subagent_deep_body } else if name.starts_with("subagentsec-") { subagent_section_body } else if name.starts_with("wake-elsewhere-") { wake_elsewhere_body } else if name.starts_with("wake-error-") { wake_error_body } else if name.starts_with("wake-") { wake_body } else if name.starts_with("automation-approval-") { automation_approval_body } else if name.starts_with("pwa-settings-") { pwa_settings_body } else if name.starts_with("phone-refresh") { phone_refresh_body } else if name.starts_with("phone-design-") { phone_design_body } else if name.starts_with("model-") { model_logos_body } else if name.starts_with("first-prompt-reduced") { first_prompt_reduced_body } else if name.starts_with("first-prompt-sent") { first_prompt_sent_body } else if name.starts_with("first-prompt-long") { first_prompt_long_body } else if name.starts_with("first-prompt-") { first_prompt_body } else if name.starts_with("design-") { design_body } else if name.starts_with("fonts-") { fonts_body } else if name.starts_with("compat-") { incompat_body } else if name.starts_with("confirm-slow-") { confirm_slow_body } else if name.starts_with("confirm-ok-") { confirm_ok_body } else if name.starts_with("alerts-stale") { stale_body } else if name.starts_with("alerts-continue-refused") { continue_refused_body } else if name.starts_with("alerts-continue-hang") { continue_hang_body } else if name.starts_with("alerts-retry") { retry_body } else if name.starts_with("alerts-prompt-hang") { prompt_hang_body } else if name.starts_with("right-info-") { right_info_body } else if name.starts_with("sidebar-failed-busy-") { sidebar_failed_busy_body } else if name.starts_with("sidebar-failed-") { sidebar_failed_body } else if name.starts_with("sidebar-unread-") { sidebar_unread_body } else if name.starts_with("sidebar-scope-") { sidebar_scope_body } else if name.starts_with("browser-chip-") { browser_chip_body } else if name.starts_with("rail-hover-") { rail_hover_body } else if name.starts_with("handoffnav-") { child_handoff_nav_body } else if name.starts_with("subnav-") { subagent_nav_body } else if name.starts_with("subagent-continued") { subagent_continued_body } else if name.starts_with("subagent-") { subagent_states_body } else if name.starts_with("handoff-") { handoff_body } else if name.starts_with("compacting-") { compacting_body } else if name.starts_with("follow-stream-") { follow_stream_body } else if name.starts_with("scroll-") { scroll_body } else if name.starts_with("link-system") { link_system_body } else if name.starts_with("link-fail") { link_fail_body } else if name.starts_with("link-") { link_body } else if name.starts_with("interrupt-") { interrupt_body } else if name.starts_with("tools-") { tools_body } else if name.starts_with("worktree-info-") { worktree_info_body } else if name.starts_with("waiting-go-") { waiting_body } else if name.starts_with("new-fail-") { new_session_body } else if name.starts_with("ask-fail") { ask_fail_body } else if name.starts_with("ask-single") { ask_single_body } else if name.starts_with("ask-") { ask_body } else if name.starts_with("usage-empty") { usage_empty_body } else if name.starts_with("usage-error") { usage_error_body } else if name.starts_with("usage-") { usage_body } else if name.starts_with("git-not-repo") { git_not_repo_body } else if name.starts_with("mcp-") { mcp_settings_body } else if name.starts_with("auth-") { auth_settings_body } else if name.starts_with("reset-") { reset_agent_body } else if name.starts_with("agents-visual-") { visual_agent_body } else if name.starts_with("agents-") { agent_settings_body } else if name.starts_with("overview-") { overview_body } else if name.starts_with("sticky-") { long_timeline_body } else if name.starts_with("rail-") { rail_body } else if name.starts_with("keys-tool-long") { keys_tool_long_body } else if name.starts_with("keys-wait") { keys_wait_body } else if name.starts_with("keys-approval") { keys_approval_body } else if name.starts_with("keys-tab") { keys_tab_body } else if name.starts_with("keys-") { keys_body } else if name.starts_with("ctx-large-") { ctx_large_body } else if name.starts_with("ctx-visual-") { ctx_visual_body } else if name.starts_with("ctx-") { ctx_body } else if name.starts_with("layout-terminal") { layout_terminal_body } else if name.starts_with("layout-worktree") { layout_worktree_body } else if name.starts_with("edit-find-scroll") { edit_scroll_body } else if name.starts_with("edit-") { edit_body } else if name.starts_with("image-") { image_timeline_body } else if name.starts_with("location-") { location_body } else if name.starts_with("activity-low") { activity_low_body } else if name.starts_with("activity-high") { activity_high_body } else if name.starts_with("activity-busy") { activity_busy_body } else if name.starts_with("resource-activity") { activity_resources_body } else if name.starts_with("resource-empty") { empty_resources_body } else if name.starts_with("resource-") { resources_body } else if name.starts_with("busy-composer-") { busy_composer_body } else if name.starts_with("composer-") { composer_body } else if name.starts_with("inspect-scroll") { inspector_scroll_body } else if name.starts_with("inspect-") { inspector_body } else if name.starts_with("onboard-") { onboarding_body } else if name.starts_with("recorder-events-") { recorder_event_body } else if name.starts_with("recorder-") { recorder_body } else if name.starts_with("manager-modal-") { manager_modal_body } else if name.starts_with("manager-menu-last") { manager_menu_last_body } else if name.starts_with("manager-reduced-working") { manager_reduced_working_body } else if name.starts_with("manager-reduced") { manager_reduced_body } else if name.starts_with("manager-working") { manager_working_body } else if name.starts_with("manager-thinking-") { manager_thinking_body } else if name.starts_with("manager-starting-") { manager_starting_body } else if name.starts_with("manager-duplex") { manager_duplex_body } else if name.starts_with("manager-live") { manager_live_body } else if name.starts_with("manager-") { manager_body } else if name.starts_with("settings-") { settings_body } else if name.starts_with("weights-") { weights_body } else if name.starts_with("scope-") { scope_body } else if name.starts_with("pending-") { pending_body } else { phone_body });
     run_client_at(name, size, session, script, at, (url, log))
 }
 
@@ -4612,7 +4612,7 @@ fn sidebar_widths_survive_a_restart_and_reopening_the_right_sidebar() {
             .and_then(|e| e["rect"][2].as_f64()).unwrap_or_else(|| panic!("{key} missing: {tree}"))
     };
     let first = run("first", r#"[
-        {"t":1.5,"type":"drag","x":309,"y":200,"dx":60,"dy":0,"dur":0.4},
+        {"t":1.5,"type":"drag","x":317,"y":200,"dx":60,"dy":0,"dur":0.4},
         {"t":2.2,"type":"tap","key":"right"},
         {"t":2.8,"type":"drag","x":1143,"y":200,"dx":-40,"dy":0,"dur":0.4}
     ]"#, "4");
@@ -7559,6 +7559,67 @@ fn browser_chip_stopped_body(path: &str, d: &Deleted) -> Option<String> {
     }
 }
 
+fn rail_marks_body(path: &str, d: &Deleted) -> Option<String> {
+    let session = |id: &str, project: &str, status: &str, attention: Option<&str>| {
+        let mut v = serde_json::json!({"id":id,"project_id":project,"title":format!("{project} {id}"),
+            "agent":"build","model":"copilot/gpt-6-luna","status":status,"revision":1,
+            "created":1.0,"updated":1.0,"archived":false});
+        if let Some(state) = attention {
+            v["attention"] = serde_json::json!({"state":state,"since":1.0,"reason":"","session_id":id});
+        }
+        v
+    };
+    match path.split('?').next() {
+        Some("/api/snapshot") => {
+            let mut sessions = Vec::new();
+            let mut approvals = Vec::new();
+            // nexus: 2 needs you, 3 unread, 4 running, 5 idle (distinct corner names), running.
+            for n in 0..2 {
+                let id = format!("nx-wait-{n}");
+                sessions.push(session(&id, "nexus", "idle", None));
+                approvals.push(serde_json::json!({"id":format!("ap-{n}"),"session_id":id,"tool":"bash","title":"Run","arguments":{},"grantable":false}));
+            }
+            for n in 0..3 { sessions.push(session(&format!("nx-unread-{n}"), "nexus", "idle", Some("finished"))); }
+            for n in 0..4 { sessions.push(session(&format!("nx-run-{n}"), "nexus", "busy", None)); }
+            for n in 0..5 { sessions.push(session(&format!("nx-idle-{n}"), "nexus", "idle", None)); }
+            // wedready: idle label with unread and waiting counters, no running.
+            sessions.push(session("wd-wait", "wedready", "idle", None));
+            approvals.push(serde_json::json!({"id":"ap-wd","session_id":"wd-wait","tool":"bash","title":"Run","arguments":{},"grantable":false}));
+            sessions.push(session("wd-unread", "wedready", "idle", Some("finished")));
+            sessions.push(session("wd-idle", "wedready", "idle", None));
+            // mydevices: the selected project, idle only.
+            sessions.push(session("md-idle", "mydevices", "idle", None));
+            // myfinances: ten idle sessions, so its idle counter is *.
+            for n in 0..10 { sessions.push(session(&format!("mf-idle-{n}"), "myfinances", "idle", None)); }
+            // myhome: no sessions at all.
+            // santa.build: one running and one idle.
+            sessions.push(session("sb-run", "santa.build", "busy", None));
+            sessions.push(session("sb-idle", "santa.build", "idle", None));
+            Some(serde_json::json!({
+                "watermark":{"generation":"log_rail_marks","head":1,"head_cursor":"log_rail_marks:1","floor":0},
+                "projects":[
+                    {"id":"nexus","name":"nexus","path":"/tmp/nexus","position":0,"status":"current","created":1.0},
+                    {"id":"wedready","name":"wedready","path":"/tmp/wedready","position":1,"status":"current","created":1.0},
+                    {"id":"mydevices","name":"mydevices","path":"/tmp/mydevices","position":2,"status":"current","created":1.0},
+                    {"id":"myfinances","name":"myfinances","path":"/tmp/myfinances","position":3,"status":"current","created":1.0},
+                    {"id":"myhome","name":"myhome","path":"/tmp/myhome","position":4,"status":"current","created":1.0},
+                    {"id":"santa.build","name":"santa.build","path":"/tmp/santa.build","position":5,"status":"current","created":1.0}
+                ],
+                "sessions":sessions, "running":[], "approvals":approvals, "questions":[]
+            }).to_string())
+        }
+        Some("/api/session/md-idle/open") => Some(serde_json::json!({
+            "session": session("md-idle", "mydevices", "idle", None),
+            "messages":[{"id":"u1","seq":1,"role":"user","created":2.0,"parts":[{"type":"text","text":"Rail render session"}]}],
+            "messages_more":false,"turns":[],"starting":null
+        }).to_string()),
+        Some("/api/session/md-idle/context") => Some(r#"{"used":0,"window":0}"#.into()),
+        Some("/api/session/md-idle/input") => Some(r#"{"inputs":[],"held":false}"#.into()),
+        Some("/api/session/md-idle/seen") => Some(String::new()),
+        _ => body(path, d),
+    }
+}
+
 fn rail_hover_body(path: &str, d: &Deleted) -> Option<String> {
     let session = |id: &str, project: &str, title: &str, status: &str| {
         serde_json::json!({"id":id,"project_id":project,"title":title,"agent":"build","model":"copilot/gpt-6-luna",
@@ -7622,6 +7683,91 @@ fn browser_chip_is_absent_from_header() {
 }
 
 #[test]
+fn rail_marks_show_two_characters_full_strength_when_running_and_corner_counters() {
+    let r = run_client("rail-marks-dark", "1200x800", Some("md-idle"), None, "2.2");
+    let tile = |id: &str| -> [f64; 4] {
+        let e = el_with_key(&r, id).unwrap_or_else(|| panic!("missing tile {id}"));
+        let a = e["rect"].as_array().unwrap();
+        [a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_f64().unwrap(), a[3].as_f64().unwrap()]
+    };
+    let inside = |e: &serde_json::Value, t: [f64; 4]| -> bool {
+        let a = e["rect"].as_array().unwrap_or_else(|| panic!("element rect: {e}"));
+        let (x, y, w, h) = (a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_f64().unwrap(), a[3].as_f64().unwrap());
+        x >= t[0] - 0.5 && y >= t[1] - 0.5 && x + w <= t[0] + t[2] + 0.5 && y + h <= t[1] + t[3] + 0.5
+    };
+    let label = |id: &str, text: &str| -> serde_json::Value {
+        let t = tile(id);
+        r.elements.iter().find(|e| e["text"].as_str() == Some(text) && inside(e, t))
+            .unwrap_or_else(|| panic!("label {text} in tile {id}")).clone()
+    };
+    let count = |id: &str, text: &str| -> serde_json::Value {
+        let t = tile(id);
+        r.elements.iter().filter(|e| e["text"].as_str() == Some(text) && inside(e, t))
+            .max_by(|a, b| {
+                let ra = a["rect"].as_array().unwrap(); let rb = b["rect"].as_array().unwrap();
+                let aa = ra[2].as_f64().unwrap() * ra[3].as_f64().unwrap();
+                let ab = rb[2].as_f64().unwrap() * rb[3].as_f64().unwrap();
+                aa.total_cmp(&ab)
+            })
+            .unwrap_or_else(|| panic!("count {text} in tile {id}")).clone()
+    };
+    for (id, expected) in [("nexus", "NX"), ("wedready", "WD"), ("mydevices", "MD"), ("myfinances", "MF"), ("myhome", "MH"), ("santa.build", "SB")] {
+        let t = tile(id);
+        assert!((t[2] - 42.0).abs() < 0.5 && (t[3] - 46.0).abs() < 0.5, "{id}: tile size {t:?}");
+        label(id, expected);
+    }
+    assert!(label("nexus", "NX")["color"].as_str().unwrap().starts_with("#ffffff"), "running label is full strength: {:?}", label("nexus", "NX"));
+    assert!(label("wedready", "WD")["color"].as_str().unwrap().starts_with("#868c93"), "idle label is grey: {:?}", label("wedready", "WD"));
+    assert!(label("mydevices", "MD")["color"].as_str().unwrap().starts_with("#868c93"), "selected idle label stays grey: {:?}", label("mydevices", "MD"));
+    assert_eq!(el_with_key(&r, "mydevices").unwrap()["fill"].as_str(), Some("#222222ff"), "the selected fill stays");
+    assert!(label("santa.build", "SB")["color"].as_str().unwrap().starts_with("#ffffff"), "another running project is full strength");
+
+    let corners = |id: &str| -> Vec<(char, String)> {
+        ["2", "3", "4", "5"].into_iter().filter_map(|s| {
+            let t = tile(id);
+            r.elements.iter().find(|e| e["text"].as_str() == Some(s) && inside(e, t))
+                .map(|e| (s.chars().next().unwrap(), e["color"].as_str().unwrap_or("").to_owned()))
+        }).collect()
+    };
+    assert_eq!(corners("nexus").len(), 4, "nexus has all four counters");
+    let t = tile("nexus");
+    let cx = t[0] + t[2] / 2.0;
+    let cy = t[1] + t[3] / 2.0;
+    for (text, token, top, left) in [
+        ("2", "#e0af68", true, true),
+        ("3", "#5c9cf5", true, false),
+        ("4", "#8fc46a", false, true),
+        ("5", "#868c93", false, false),
+    ] {
+        let e = count("nexus", text);
+        let a = e["rect"].as_array().unwrap();
+        let (x, y) = (a[0].as_f64().unwrap(), a[1].as_f64().unwrap());
+        assert_eq!(x < cx, left, "{text}: left corner");
+        assert_eq!(y < cy, top, "{text}: top corner");
+        assert!(e["color"].as_str().unwrap().starts_with(token), "{text}: colour {token}: {:?}", e["color"]);
+    }
+    let overflow = count("myfinances", "*");
+    assert!(overflow["color"].as_str().unwrap().starts_with("#868c93"), "10 idle shows * in muted");
+    let t = tile("myfinances");
+    assert!(!r.elements.iter().any(|e| e["text"].as_str() == Some("10") && inside(e, t)), "10 overflows to *");
+    let home = tile("myhome");
+    assert!(!r.elements.iter().any(|e| {
+        e["text"].as_str().is_some_and(|s| s.chars().any(|c| c.is_ascii_digit()) && s != "MH") && inside(e, home)
+    }), "zero counters draw nothing");
+
+    // Light theme and General selected, for visual review in /tmp/rail-shots.
+    let light = run_client("rail-marks-light", "1200x800", Some("md-idle"), None, "2.2");
+    assert!(light.keyed("nexus") && light.keyed("mydevices"), "light rail renders");
+    let general = r#"[{"t":1.2,"type":"tap","key":"general"}]"#;
+    for theme in ["dark", "light"] {
+        let shot = run_client(&format!("rail-marks-general-{theme}"), "1200x800", None, Some(general), "2.2");
+        assert!(shot.keyed("nexus") && shot.keyed("general"), "{theme}: General selected with the rail");
+        assert!(!shot.keyed("general-head") && shot.keyed("new-conversation"), "{theme}: General list has no heading, only the quiet plus");
+        assert!(!shot.elements.iter().any(|e| e["text"].as_str() == Some("New conversation")), "{theme}: no New conversation row");
+    }
+}
+
+#[test]
 fn project_rail_hover_card_opens_after_delay_with_counts_and_auto_hides() {
     let probe = run_client("rail-hover-probe", "1200x800", Some("s1"), None, "1.6");
     let tile = el_with_key(&probe, "p1").expect("project p1 tile");
@@ -7650,7 +7796,7 @@ fn project_rail_hover_card_opens_after_delay_with_counts_and_auto_hides() {
     let card_rect = rect(&open, "rail-popup-p1");
     let tile_rect = tile["rect"].as_array().unwrap();
     let rail_right = tile_rect[0].as_f64().unwrap() + tile_rect[2].as_f64().unwrap();
-    assert!((card_rect[0] - rail_right - 9.0).abs() <= 1.0, "the card starts beside the rail, 9 pt from the mark: card={card_rect:?}, rail_right={rail_right}");
+    assert!((card_rect[0] - rail_right - 8.0).abs() <= 1.0, "the card starts beside the rail, 8 pt from the wider tile: card={card_rect:?}, rail_right={rail_right}");
     // The top project's card stays below the 46 pt top bar and aligned with its tile (the body
     // boundary keeps its own 8 pt inset, which lines the card up with the tile's content).
     assert!(card_rect[1] >= 46.0 + 8.0, "card covers the title bar: card={card_rect:?}");

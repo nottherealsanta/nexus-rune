@@ -1398,63 +1398,24 @@ impl Model {
         c
     }
 
-    /// Running, or updated within the last hour (NSH's `projectActivity`).
-    pub fn project_active(&self, project: &str, now: f64) -> bool {
-        let mut latest = 0.0f64;
-        for s in self.sessions.values().filter(|s| s.project_id == project) {
-            if self.running.contains(&s.id) || s.status == "busy" { return true; }
-            latest = latest.max(s.updated);
-        }
-        latest > 0.0 && now - latest < 3600.0
+    /// Whether any session of the project is running, subagents included.
+    pub fn project_running(&self, project: &str) -> bool {
+        self.sessions.values().any(|s| s.project_id == project && (self.running.contains(&s.id) || s.status == "busy"))
     }
 
-    /// Rail marks: one letter per project, with a collision colour slot for names sharing that
-    /// letter. Colours follow the projects' rail order within each collision group.
-    pub fn project_marks(&self) -> HashMap<String, (String, Option<usize>)> {
+    /// Whether any session of General (a Manager or chat conversation, or one of their subagents) is running.
+    pub fn general_running(&self) -> bool {
+        self.sessions.values().any(|s| (self.running.contains(&s.id) || s.status == "busy")
+            && self.sessions.get(self.root_of(&s.id)).is_some_and(|r| matches!(r.kind.as_str(), "manager" | "chat")))
+    }
+
+    /// The two-character rail mark per project, in rail order.
+    pub fn project_marks(&self) -> HashMap<String, String> {
         let ps = self.ordered_projects();
-        let names: Vec<String> = ps.iter().map(|p| p.name.clone()).collect();
-        let marks = rail_marks(&names);
+        let names: Vec<&str> = ps.iter().map(|p| p.name.as_str()).collect();
+        let marks = nexus_interface::project_marks(&names);
         ps.into_iter().map(|p| p.id.clone()).zip(marks).collect()
     }
-}
-
-/// The number of rail collision colours (`theme::RAIL_COLLISION_SLOTS`).
-pub(crate) const RAIL_COLLISION_COUNT: usize = 6;
-
-/// One uppercase letter per project: the first alphanumeric character of its display name.
-/// Punctuation and emoji are skipped; a name with no letter or digit shows `?`.
-pub(crate) fn rail_letter(name: &str) -> String {
-    name.chars()
-        .find(|c| c.is_alphanumeric())
-        .and_then(|c| c.to_uppercase().next())
-        .unwrap_or('?')
-        .to_string()
-}
-
-/// Rail letters in display order, each with a collision colour slot. A letter shared by two or
-/// more projects gets a distinct palette slot in that group's rail order, cycling if needed; a
-/// unique letter gets `None` and keeps the normal text colour.
-pub(crate) fn rail_marks(names: &[String]) -> Vec<(String, Option<usize>)> {
-    let letters: Vec<String> = names.iter().map(|name| rail_letter(name)).collect();
-    let mut totals: HashMap<String, usize> = HashMap::new();
-    for letter in &letters {
-        *totals.entry(letter.clone()).or_default() += 1;
-    }
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    letters
-        .into_iter()
-        .map(|letter| {
-            let slot = if totals.get(&letter).copied().unwrap_or(0) > 1 {
-                let next = seen.entry(letter.clone()).or_insert(0);
-                let slot = *next % RAIL_COLLISION_COUNT;
-                *next += 1;
-                Some(slot)
-            } else {
-                None
-            };
-            (letter, slot)
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -1719,55 +1680,19 @@ mod tests {
     }
 
     #[test]
-    fn rail_letters_take_the_first_alphanumeric_grapheme() {
-        assert_eq!(rail_letter("nexus"), "N");
-        assert_eq!(rail_letter("  notes"), "N");
-        assert_eq!(rail_letter("42 things"), "4");
-        assert_eq!(rail_letter("🚀 lab"), "L");
-        assert_eq!(rail_letter("éclair"), "É");
-        assert_eq!(rail_letter("日本語"), "日");
-        assert_eq!(rail_letter("🚀"), "?");
-        assert_eq!(rail_letter(""), "?");
+    fn rail_marks_use_two_distinct_characters_for_projects_sharing_a_start() {
+        let mut m = Model::default();
+        m.apply_snapshot(&json!({
+            "watermark": {"generation": "g", "head": 1},
+            "projects": [{"id": "a", "name": "myfinances", "created": 1.0}, {"id": "b", "name": "myhome", "created": 2.0}],
+            "sessions": [], "running": [], "approvals": [], "questions": []
+        }));
+        let marks = m.project_marks();
+        assert_eq!(marks["a"], "MF");
+        assert_eq!(marks["b"], "MH");
+        assert_ne!(marks["a"], marks["b"]);
     }
 
-    #[test]
-    fn rail_marks_colour_only_collisions_in_rail_order() {
-        let unique = rail_marks(&["nexus".to_owned(), "site".to_owned()]);
-        assert_eq!(unique, vec![("N".to_owned(), None), ("S".to_owned(), None)]);
-
-        let three = rail_marks(&[
-            "nexus".to_owned(),
-            "notes".to_owned(),
-            "nova".to_owned(),
-            "site".to_owned(),
-        ]);
-        assert_eq!(three[0], ("N".to_owned(), Some(0)));
-        assert_eq!(three[1], ("N".to_owned(), Some(1)));
-        assert_eq!(three[2], ("N".to_owned(), Some(2)));
-        assert_eq!(three[3], ("S".to_owned(), None));
-
-        // An unrelated project does not move an existing collision group's colours.
-        let added = rail_marks(&[
-            "nexus".to_owned(),
-            "notes".to_owned(),
-            "nova".to_owned(),
-            "alpha".to_owned(),
-            "site".to_owned(),
-        ]);
-        assert_eq!(&added[..3], &three[..3]);
-        assert_eq!(added[3], ("A".to_owned(), None));
-    }
-
-    #[test]
-    fn rail_collision_colours_cycle_past_the_palette() {
-        let names: Vec<String> = (0..RAIL_COLLISION_COUNT + 1)
-            .map(|i| format!("node{i}"))
-            .collect();
-        let marks = rail_marks(&names);
-        for (i, (_, slot)) in marks.iter().enumerate() {
-            assert_eq!(*slot, Some(i % RAIL_COLLISION_COUNT));
-        }
-    }
     fn scenario(name: &str) -> Value {
         serde_json::from_str(nexus_interface::scenarios::get(name).unwrap()).unwrap()
     }

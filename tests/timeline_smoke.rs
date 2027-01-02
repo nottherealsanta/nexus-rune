@@ -801,22 +801,22 @@ fn assert_rect(r: &Run, key: &str, want: [f64; 4], tag: &str) {
 #[test]
 fn user_message_normal_width_layout_is_unchanged() {
     let r = run_client("normal-only", "user-only", "1280x800", None, "2.0", None);
-    assert_rect(&r, "user-band:u1", [344.0, 98.0, 904.0, 166.0], "1280 short message");
-    assert_rect(&r, "user-text:u1:0", [360.0, 108.0, 59.3, 24.0], "1280 short message");
-    assert_rect(&r, "chip0", [423.3, 112.0, 148.8, 20.0], "1280 short message");
-    assert_rect(&r, "inline-chip-2", [576.1, 112.0, 192.0, 20.0], "1280 short message");
-    assert_rect(&r, "image-0", [360.0, 138.0, 96.0, 116.0], "1280 short message");
+    assert_rect(&r, "user-band:u1", [352.0, 98.0, 896.0, 166.0], "1280 short message");
+    assert_rect(&r, "user-text:u1:0", [368.0, 108.0, 59.3, 24.0], "1280 short message");
+    assert_rect(&r, "chip0", [431.3, 112.0, 148.8, 20.0], "1280 short message");
+    assert_rect(&r, "inline-chip-2", [584.1, 112.0, 192.0, 20.0], "1280 short message");
+    assert_rect(&r, "image-0", [368.0, 138.0, 96.0, 116.0], "1280 short message");
     let band = r.rect("user-band:u1");
     let meta = r.rect("user-meta:u1");
     assert!((meta[1] - 108.0).abs() <= 0.6, "1280: label moved: {meta:?}");
     assert!((band[0] + band[2] - (meta[0] + meta[2]) - 16.0).abs() <= 0.5, "1280: label inset: {meta:?}");
 
     let r = run_client("normal-comment", "browser-comment", "1440x900", None, "2.0", None);
-    assert_rect(&r, "user-band:u1", [403.0, 98.0, 946.0, 238.0], "1440 browser comment");
-    assert_rect(&r, "user-text:u1:0", [419.0, 108.0, 701.2, 72.0], "1440 browser comment");
-    assert_rect(&r, "inline-chip-1", [419.0, 184.0, 343.2, 20.0], "1440 browser comment");
-    assert_rect(&r, "inline-chip-2", [766.2, 184.0, 76.8, 20.0], "1440 browser comment");
-    assert_rect(&r, "image-0", [419.0, 210.0, 96.0, 116.0], "1440 browser comment");
+    assert_rect(&r, "user-band:u1", [407.0, 98.0, 946.0, 238.0], "1440 browser comment");
+    assert_rect(&r, "user-text:u1:0", [423.0, 108.0, 701.2, 72.0], "1440 browser comment");
+    assert_rect(&r, "inline-chip-1", [423.0, 184.0, 343.2, 20.0], "1440 browser comment");
+    assert_rect(&r, "inline-chip-2", [770.2, 184.0, 76.8, 20.0], "1440 browser comment");
+    assert_rect(&r, "image-0", [423.0, 210.0, 96.0, 116.0], "1440 browser comment");
     let band = r.rect("user-band:u1");
     let meta = r.rect("user-meta:u1");
     assert!((meta[1] - 108.0).abs() <= 0.6, "1440: label moved: {meta:?}");

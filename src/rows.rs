@@ -1403,9 +1403,10 @@ mod tests {
             "approvals": [{"id": "ap", "session_id": "k", "tool": "bash", "args": {}}]
         }));
         let l = m.project_marks();
-        assert_eq!(l["a"], ("N".to_owned(), Some(0)));
-        assert_eq!(l["b"], ("N".to_owned(), Some(1)));
-        assert_eq!(l["c"], ("N".to_owned(), Some(2)));
+        assert_eq!(l["a"], "NX");
+        assert_eq!(l["b"], "NT");
+        assert_eq!(l["c"], "NO");
+        assert_ne!(l["a"], l["b"]);
         assert_eq!(m.project_counts("a"), [1, 0, 1, 1]);
     }
 }

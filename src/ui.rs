@@ -47,7 +47,7 @@ fn sticky_opacity(key: &str) -> rune::Live<f32> {
         all.entry(id).or_insert_with(|| rune::Live::new(0.0)).clone()
     })
 }
-const RAIL_W: f32 = 40.0;
+const RAIL_W: f32 = 48.0;
 const STRIP_H: f32 = 32.0;
 pub const DEFAULT_LEFT_W: f32 = 272.0;
 pub const DEFAULT_RIGHT_W: f32 = 300.0;
@@ -175,6 +175,7 @@ pub const COMPOSER_TEXT: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
 pub const MONO: TextStyle = TextStyle::new(12.0, 400.0).lh(18.0).mono();
 pub(crate) const ARG: TextStyle = TextStyle::new(12.0, 400.0).lh(20.0).mono();
 const RAIL_COUNT: TextStyle = TextStyle::new(10.0, 400.0).lh(12.0).mono().features("'tnum' 1");
+const RAIL_LABEL: TextStyle = TextStyle::new(15.0, 500.0).lh(20.0).features("'tnum' 1");
 
 /// A turn footer's open details popover: its footer key and rendered rows.
 #[derive(Clone, Debug)]
@@ -657,39 +658,45 @@ pub(crate) fn rail_order(m: &crate::model::Model) -> Vec<String> {
     std::iter::once(GENERAL_RAIL.to_owned()).chain(m.ordered_projects().iter().map(|p| p.id.clone())).collect()
 }
 
+fn rail_count(n: usize) -> String {
+    if n == 0 { " ".to_owned() } else if n > 9 { "*".to_owned() } else { n.to_string() }
+}
+
+/// The top and bottom counter rows for a rail tile: needs you and unread above,
+/// running and idle below.
+fn rail_corners(counts: [usize; 4], t: &Tokens) -> (El, El) {
+    let tones = [t.warning, t.agents[1], t.success, t.muted];
+    let corner = |i: usize| text(rail_count(counts[i])).font(RAIL_COUNT).color(tones[i]);
+    (
+        row().w_full().px(4.0).justify_between().child(corner(0)).child(corner(1)),
+        row().w_full().px(4.0).justify_between().child(corner(2)).child(corner(3)),
+    )
+}
+
 /// The diamond General tile pinned first in the rail: not a project, never draggable or reorderable.
-fn general_tile(s: &State, k: &Kit, t: &Tokens) -> El {
+fn general_tile(s: &State, t: &Tokens) -> El {
     let m = &s.model;
     let counts = m.general_counts();
     let current = s.general;
     let keyed = s.project_rail_focused && s.focused_rail_project.as_deref().map_or(current, |id| id == GENERAL_RAIL);
-    let colour = if keyed { t.accent } else if current { t.highlight } else { t.muted.alpha(0.6) };
-    let tones = [t.violet, t.info, t.success, t.text];
-    let corner = |i: usize| {
-        let n = counts[i];
-        text(if n == 0 { " ".to_owned() } else if n > 9 { "*".to_owned() } else { n.to_string() }).font(RAIL_COUNT).color(tones[i])
-    };
+    let colour = if keyed { t.accent } else if m.general_running() { t.text } else { t.muted };
+    let (top, bottom) = rail_corners(counts, t);
     let names = ["attention", "unread", "running", "idle"];
     let detail = names.iter().enumerate().map(|(i, w)| format!("{} {w}", counts[i])).collect::<Vec<_>>().join(", ");
-    let mut tile = col().key(GENERAL_RAIL).w_full().items_center().py(8.0).role("button").focusable(true)
+    let mut tile = col().key(GENERAL_RAIL).size(42.0, 46.0).radius(crate::metrics::RADIUS_SMALL).items_center().justify_center().role("button").focusable(true)
         .label(format!("General · {detail}")).focus_selected(current)
         .press_scale(0.97)
         .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-        .child(row().w_full().px(4.0).justify_between().child(corner(0)).child(corner(1)))
-        .child(glyph(&ic::DIAMOND, 14.0, colour))
-        .child(row().w_full().px(4.0).justify_between().child(corner(2)).child(corner(3)))
-        .on_hover_change(|s: &mut State, inside, tx: &mut Tx| {
-            if inside { s.rail_hover.enter(GENERAL_RAIL.to_owned(), tx); } else { s.rail_hover.leave(GENERAL_RAIL); }
-        })
+        .child(top)
+        .child(glyph(&ic::DIAMOND, 14.0, colour).key("general-diamond"))
+        .child(bottom)
         .on_focus_change(|s: &mut State, focused, _: &mut Tx| {
-            if focused { s.rail_hover.show_now(GENERAL_RAIL.to_owned()); s.focused_rail_project = Some(GENERAL_RAIL.to_owned()); }
+            if focused { s.focused_rail_project = Some(GENERAL_RAIL.to_owned()); }
             else if s.focused_rail_project.as_deref() == Some(GENERAL_RAIL) { s.focused_rail_project = None; }
         })
         .on_press(|s: &mut State, tx: &mut Tx| { s.rail_hover.dismiss(); app::show_general(s); tx.instant(); });
     if counts.iter().all(|n| *n == 0) { tile = tile.child(el().w(12.0).h(1.0).fill(t.border.alpha(0.5))); }
-    tile = if current { tile.fill(t.sidebar_selected) } else if keyed { tile.fill(t.active) } else { tile.hover_fill(t.hover) };
-    let mut layer = Vec::new();
-    crate::rail_hover::wrap_tile(s, GENERAL_RAIL, "General", "", counts, tile, k, t, &mut layer)
+    if current { tile.fill(t.sidebar_selected) } else if keyed { tile.fill(t.active) } else { tile.hover_fill(t.hover) }
 }
 
 fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
@@ -701,36 +708,28 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         let marks = m.project_marks();
         let mut tiles = col().w_full().items_center().gap(6.0).pt(6.0).pb(8.0);
         let order: Vec<String> = m.ordered_projects().iter().map(|p| p.id.clone()).collect();
-        tiles = tiles.child(general_tile(s, k, t))
+        tiles = tiles.child(general_tile(s, t))
             .child(row().key("rail-general-sep").w_full().px(12.0).py(2.0).child(el().grow(1.0).h(1.0).fill(t.border)));
         for (index, p) in m.ordered_projects().into_iter().enumerate() {
             let counts = m.project_counts(&p.id);
             let current = !s.general && s.project.as_deref() == Some(p.id.as_str());
             let keyed = s.project_rail_focused && s.focused_rail_project.as_deref().map_or(current, |id| id == p.id);
-            let (label, colour) = marks.get(&p.id).cloned().unwrap_or_else(|| ("?".to_owned(), None));
-            let label_color = match colour {
-                Some(slot) => crate::theme::rail_color(t, slot, m.sessions.values().any(|s| s.project_id == p.id && (m.running.contains(&s.id) || s.status == "busy"))),
-                None if keyed => t.accent,
-                None if current => t.highlight,
-                None if m.project_active(&p.id, s.now) => t.text.alpha(0.7),
-                None => t.muted.alpha(0.6),
-            };
+            let label = marks.get(&p.id).cloned().unwrap_or_else(|| "?".to_owned());
+            let label_color = if keyed { t.accent } else if m.project_running(&p.id) { t.text } else { t.muted };
             let names = ["attention", "unread", "running", "idle"];
             let detail = names.iter().enumerate().map(|(i, w)| format!("{} {w}", counts[i])).collect::<Vec<_>>().join(", ");
+            let (top, bottom) = rail_corners(counts, t);
             let pid = p.id.clone();
             let hover_pid = p.id.clone();
             let focus_pid = p.id.clone();
             let menu_pid = p.id.clone();
-            // One mark: an answer is wanted, else a result is unread. The counts are on the hover card.
-            let mark = if counts[0] > 0 { Some(needs_mark(t, 7.0).key(format!("rail-needs-{}", p.id))) }
-                else if counts[1] > 0 { Some(el().key(format!("rail-unread-{}", p.id)).size(7.0, 7.0).radius(3.5).fill(t.agents[1]).a11y_hidden()) }
-                else { None };
-            let mut tile = col().key(p.id.clone()).size(32.0, 32.0).radius(crate::metrics::RADIUS_SMALL).center().role("button").focusable(true)
+            let mut tile = col().key(p.id.clone()).size(42.0, 46.0).radius(crate::metrics::RADIUS_SMALL).items_center().justify_center().role("button").focusable(true)
                 .label(format!("{} · {detail}", p.name)).focus_selected(current)
                 .press_scale(0.97)
                 .press_motion(rune::tok::motion::INSTANT, rune::tok::motion::SNAP)
-                .child(text(label).font(BASE_MED).color(label_color))
-                .children(mark.map(|mark| mark.pin(None, Some(1.0), Some(1.0), None)))
+                .child(top)
+                .child(text(label).font(RAIL_LABEL).color(label_color))
+                .child(bottom)
                 .on_hover_change(move |s: &mut State, inside, tx: &mut Tx| {
                     if inside { s.rail_hover.enter(hover_pid.clone(), tx); }
                     else { s.rail_hover.leave(&hover_pid); }
@@ -753,6 +752,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                         }
                     }
                 });
+            if counts.iter().all(|n| *n == 0) { tile = tile.child(el().w(12.0).h(1.0).fill(t.border.alpha(0.5))); }
             tile = if current { tile.fill(t.sidebar_selected) } else if keyed { tile.fill(t.active) } else { tile.hover_fill(t.hover) };
             let mut tile_layer = Vec::new();
             tile = crate::rail_hover::wrap_tile(s, &p.id, &p.name, &p.path, counts, tile, k, t, &mut tile_layer);
@@ -797,7 +797,8 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
                                     let at = current.and_then(|id| ids.iter().position(|v| v == id)).unwrap_or(0);
                                     let next = if ev.key == rune::Key::Up { at.saturating_sub(1) } else { (at + 1).min(ids.len() - 1) };
                                     s.focused_rail_project = Some(ids[next].clone());
-                                    s.rail_hover.show_now(ids[next].clone());
+                                    if ids[next] == GENERAL_RAIL { s.rail_hover.dismiss(); }
+                                    else { s.rail_hover.show_now(ids[next].clone()); }
                                     tx.scroll_into_view_in("tiles", ids[next].clone());
                                 }
                                 return true;
@@ -834,16 +835,13 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
         if !s.left_open && (s.project_rail_focused || s.session_list_focused) { focus_edge(rail_col, t) } else { rail_col }
     });
     if let Some(pid) = hovered_open {
-        if pid == GENERAL_RAIL {
-            let counts = m.general_counts();
-            let mut dummy = el().size(0.0, 0.0);
-            dummy = crate::rail_hover::wrap_tile(s, GENERAL_RAIL, "General", "", counts, dummy, k, t, layer);
-            let _ = dummy;
-        } else if let Some(p) = m.projects.get(&pid) {
-            let counts = m.project_counts(&p.id);
-            let mut dummy = el().size(0.0, 0.0);
-            dummy = crate::rail_hover::wrap_tile(s, &p.id, &p.name, &p.path, counts, dummy, k, t, layer);
-            let _ = dummy;
+        if pid != GENERAL_RAIL {
+            if let Some(p) = m.projects.get(&pid) {
+                let counts = m.project_counts(&p.id);
+                let mut dummy = el().size(0.0, 0.0);
+                dummy = crate::rail_hover::wrap_tile(s, &p.id, &p.name, &p.path, counts, dummy, k, t, layer);
+                let _ = dummy;
+            }
         }
     }
     if usage_open {
@@ -891,29 +889,21 @@ fn sessions_pane(s: &State, k: &Kit, t: &Tokens, dark: bool) -> El {
     let sel = m.selected().map(str::to_owned);
     let body = memo("sessions", (m.version, s.project.clone(), s.general, sel.clone(), s.show_archived, s.phone.all_projects, minute, s.worktrees.len(), dark, s.session_list_focused, s.focused_session_row.clone()), || {
         let general = s.general;
-        let add = icon_button(&ic::PLUS, "New session", m::HEIGHT_COMPACT, false, t).key("new")
-            .on_press(|s: &mut State, tx: &mut Tx| app::start_new(s, tx));
+        let add = if general {
+            icon_button(&ic::PLUS, "New conversation", m::HEIGHT_COMPACT, false, t).key("new-conversation")
+                .on_press(|s: &mut State, tx: &mut Tx| crate::general_agents::picker(s, tx))
+        } else {
+            icon_button(&ic::PLUS, "New session", m::HEIGHT_COMPACT, false, t).key("new")
+                .on_press(|s: &mut State, tx: &mut Tx| app::start_new(s, tx))
+        };
         let search = row().key("search").grow(1.0).shrink().min_w(0.0).h(m::HEIGHT_COMPACT).px(10.0).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL)
             .border(1.0, t.border).hover_fill(t.hover).role("button").label("Search sessions")
             .child(glyph(&ic::SEARCH, 15.0, t.muted))
             .child(text("Search").font(BASE).color(t.muted).grow(1.0).truncate())
             .child(text("⌘K").font(META).color(t.muted))
             .on_press(|s: &mut State, tx: &mut Tx| crate::panes::open_switcher(s, tx));
-        let new_conversation = row().key("new-conversation").w_full().h(m::HEIGHT_COMPACT).px(m::SPACE_3).gap(m::SPACE_2).center_y().radius(m::RADIUS_CONTROL).hover_fill(t.hover)
-            .role("button").label("New conversation")
-            .child(glyph(&ic::PLUS, 16.0, t.muted))
-            .child(text("New conversation").font(BASE).color(t.muted))
-            .on_press(|s: &mut State, tx: &mut Tx| crate::general_agents::picker(s, tx));
-        let mut find = row().key("find").w_full().gap(m::SPACE_1).center_y().child(search);
-        if !general { find = find.child(add); }
-        let mut head = col().key("head").w_full().pl(m::SPACE_1).pr(m::SPACE_2).pt(6.0).pb(2.0).gap(6.0);
-        if general {
-            head = head.child(row().key("general-head").w_full().h(m::HEIGHT_COMPACT).px(10.0).gap(m::SPACE_2).center_y().label("General")
-                .child(glyph(&ic::DIAMOND, 16.0, t.text))
-                .child(text("General").font(BASE_MED).color(t.text)));
-            if m.general.loaded { head = head.child(new_conversation); }
-        }
-        let head = head.child(find);
+        let find = row().key("find").w_full().gap(m::SPACE_1).center_y().child(search).child(add);
+        let head = col().key("head").w_full().pl(m::SPACE_1).pr(m::SPACE_2).pt(6.0).pb(2.0).gap(6.0).child(find);
 
         let mut list = col().w_full().pl(m::SPACE_1).pr(m::SPACE_2).pb(8.0);
         // The current project's pending scheduled sends sit at the top of the list; they are not
@@ -5819,7 +5809,7 @@ mod sidebar_tests {
         drag_handle(&mut rt, "sidebar-handle-left", 60.0);
         assert!((rt.state.left_w - 332.0).abs() < 0.01, "left followed the drag: {}", rt.state.left_w);
         drag_handle(&mut rt, "sidebar-handle-left", 1000.0);
-        assert!((rt.state.left_w - 380.0).abs() < 0.01, "left clamped to leave 560 for the conversation: {}", rt.state.left_w);
+        assert!((rt.state.left_w - 372.0).abs() < 0.01, "left clamped to leave 560 for the conversation: {}", rt.state.left_w);
         assert!((1280.0 - RAIL_W - rt.state.left_w - rt.state.right_w - CONVERSATION_MIN_W).abs() < 0.01);
         drag_handle(&mut rt, "sidebar-handle-left", -1000.0);
         assert!((rt.state.left_w - LEFT_MIN_W).abs() < 0.01, "left minimum: {}", rt.state.left_w);
@@ -5829,7 +5819,7 @@ mod sidebar_tests {
         drag_handle(&mut rt, "sidebar-handle-right", -60.0);
         assert!((rt.state.right_w - 360.0).abs() < 0.01, "right followed the drag: {}", rt.state.right_w);
         drag_handle(&mut rt, "sidebar-handle-right", -1000.0);
-        assert!((rt.state.right_w - 480.0).abs() < 0.01, "right clamped to leave 560 for the conversation: {}", rt.state.right_w);
+        assert!((rt.state.right_w - 472.0).abs() < 0.01, "right clamped to leave 560 for the conversation: {}", rt.state.right_w);
         assert!((1280.0 - RAIL_W - rt.state.left_w - rt.state.right_w - CONVERSATION_MIN_W).abs() < 0.01);
         drag_handle(&mut rt, "sidebar-handle-right", 1000.0);
         assert!((rt.state.right_w - RIGHT_MIN_W).abs() < 0.01, "right minimum: {}", rt.state.right_w);
@@ -5841,7 +5831,7 @@ mod sidebar_tests {
         let mut rt = runtime(1280.0);
         drag_handle(&mut rt, "sidebar-handle-left", 80.0);
         drag_handle(&mut rt, "sidebar-handle-right", -60.0);
-        assert_eq!((rt.state.left_w, rt.state.right_w), (352.0, 328.0));
+        assert_eq!((rt.state.left_w, rt.state.right_w), (352.0, 320.0));
 
         let r = rect(&rt, "sidebar-handle-left");
         let (x, y) = (r[0] + r[2] / 2.0, r[1] + 200.0);

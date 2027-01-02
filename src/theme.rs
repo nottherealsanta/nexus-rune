@@ -48,7 +48,6 @@ pub struct Tokens {
     pub scrollbar: Color,
     /// Agent colour slots, in `nexus-interface` `theme.toml` order: amber, blue, violet, green, teal, rose, sky, gold.
     pub agents: [Color; 8],
-    pub rail_collision: [Color; 6],
     /// `[controls]`: a card's one main button (almost white, never pure white) and its ink.
     pub contrast: Color,
     pub on_contrast: Color,
@@ -101,7 +100,6 @@ fn dark_tokens() -> Tokens {
         add_bg: c("#1c2a1a"), del_bg: c("#2e1b20"), violet: c("#a78bfa"),
         highlight: c("#ffffff"), band: c("#242424"), card: c("#1c1c1c"), scrollbar: c("#3c3c3c"),
         agents: ["#d18a38", "#5c9cf5", "#a78bfa", "#86b97a", "#55b9a5", "#dc8295", "#69b7d5", "#c9a94a"].map(c),
-        rail_collision: ["#526787", "#44776e", "#875567", "#806d39", "#715e94", "#56764e"].map(c),
         contrast: c("#f4f4f4"), on_contrast: c("#0B0B0B"), live: c("#3c3c3c"),
     }
 }
@@ -117,7 +115,6 @@ fn light_tokens() -> Tokens {
         add_bg: c("#e1f0dc"), del_bg: c("#f8e1e4"), violet: c("#6743ae"),
         highlight: c("#111111"), band: c("#ffffff"), card: c("#ffffff"), scrollbar: c("#c4c4c4"),
         agents: ["#905200", "#2459ac", "#6743ae", "#396a30", "#126d5d", "#9a405a", "#23687f", "#735d0c"].map(c),
-        rail_collision: ["#253f68", "#1e5149", "#623141", "#55451b", "#46346a", "#304d29"].map(c),
         contrast: c("#262626"), on_contrast: c("#FCFCFC"), live: c("#e6e6e6"),
     }
 }
@@ -281,15 +278,6 @@ pub fn flat_diagrams(md: Markdown, dark: bool) -> Markdown {
     })
     .diagram_frame_key(("flat-diagram", dark))
     .input_transform(crate::mermaid_fence::transform())
-}
-
-/// Rail collision colours, in assignment order.
-pub const RAIL_COLLISION_SLOTS: [usize; 6] = [0, 1, 2, 3, 4, 5];
-
-/// A rail collision colour by slot, cycling past the palette.
-pub fn rail_color(t: &Tokens, slot: usize, running: bool) -> Color {
-    let slot = slot % RAIL_COLLISION_SLOTS.len();
-    if running { t.agents[[1, 4, 5, 7, 2, 3][slot]] } else { t.rail_collision[slot] }
 }
 
 /// NSH's agent colour: a pinned slot, else a hash of the name over the slots no pin takes.
