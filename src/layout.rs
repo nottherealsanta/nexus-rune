@@ -59,6 +59,8 @@ pub enum Tab {
     History(crate::git_history::HistoryTab),
     /// The new-session draft of a project: in memory only, never a Core session id (see `new_draft.rs`).
     NewSession,
+    /// The ticket board: one global pinned tab, open or closed by `State.board.open`.
+    Board,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -125,6 +127,46 @@ impl Default for Layout {
 }
 
 impl Layout {
+    /// Keep exactly one Board tab at index 0 of the first group in reading order while it is open,
+    /// and remove every Board tab while it is closed.
+    pub fn ensure_board(&mut self, open: bool) {
+        let first = groups_of(&self.root).first().copied();
+        let count = self.groups.iter().flat_map(|g| &g.tabs).filter(|t| **t == Tab::Board).count();
+        let at_first = first.is_some_and(|id| self.group(id).is_some_and(|g| g.tabs.first() == Some(&Tab::Board)));
+        if (open && count == 1 && at_first) || (!open && count == 0) {
+            return;
+        }
+        for g in &mut self.groups {
+            while let Some(i) = g.tabs.iter().position(|t| *t == Tab::Board) {
+                g.tabs.remove(i);
+                g.preview = g.preview.take().filter(|p| g.tabs.contains(p));
+                if let Some(a) = g.active {
+                    g.active = if g.tabs.is_empty() {
+                        None
+                    } else if i < a {
+                        Some(a - 1)
+                    } else if i == a {
+                        Some(i.min(g.tabs.len() - 1))
+                    } else {
+                        Some(a.min(g.tabs.len() - 1))
+                    };
+                }
+            }
+        }
+        if !open {
+            return;
+        }
+        let Some(first) = first else { return };
+        let Some(g) = self.group_mut(first) else { return };
+        let was_empty = g.tabs.is_empty();
+        g.tabs.insert(0, Tab::Board);
+        if was_empty && g.active.is_none() {
+            g.active = Some(0);
+        } else if let Some(a) = g.active {
+            g.active = Some(a + 1);
+        }
+    }
+
     /// Restore only structurally sound trees. Untrusted storage must not be able to create
     /// dangling groups, duplicate IDs, invalid ratios, or colliding future IDs.
     pub fn from_saved(text: &str) -> Option<Self> {
@@ -242,6 +284,7 @@ impl Layout {
     /// Add a group beside the focused one, showing its active tab. Returns the new group id.
     pub fn split_group(&mut self, column: bool) -> Option<u32> {
         let tab = self.focused().active_tab().cloned();
+        let tab = tab.filter(|t| *t != Tab::Board);
         let view = match &tab { Some(Tab::Session(root)) => self.focused().tab_views.get(root).cloned().map(|v| (root.clone(), v)), _ => None };
         let side = if column { Zone::Bottom } else { Zone::Right };
         let id = self.split_with(self.focus, side, tab.into_iter().collect())?;
@@ -287,10 +330,12 @@ impl Layout {
 
     /// Drop a dragged tab on a strip at `index` (`copy` keeps the source, except a terminal).
     pub fn drop_on_strip(&mut self, drag: &TabDrag, to: u32, index: usize, copy: bool) -> bool {
+        if drag.tab == Tab::Board { return false; }
         if self.group(to).is_none() { return false; }
         let view = match &drag.tab { Tab::Session(root) => self.group(drag.group).and_then(|g| g.tab_views.get(root)).cloned().map(|v| (root.clone(), v)), _ => None };
         let copy = copy && !matches!(drag.tab, Tab::Terminal(_)) && drag.group != to;
         let mut index = index.min(self.group(to).map_or(0, |g| g.tabs.len()));
+        if index == 0 && self.board_group() == Some(to) { index = 1.min(self.group(to).map_or(1, |g| g.tabs.len())); }
         if let Some(at) = self.group(to).and_then(|g| g.tabs.iter().position(|t| *t == drag.tab)) {
             let g = self.group_mut(to).unwrap();
             let tab = g.tabs.remove(at);
@@ -324,6 +369,10 @@ impl Layout {
 
     /// Drop a dragged tab on a group body: the middle moves it in; any edge splits that way.
     pub fn drop_on_body(&mut self, drag: &TabDrag, to: u32, zone: Zone, copy: bool) -> bool {
+        if drag.tab == Tab::Board { return false; }
+        if matches!(zone, Zone::Left | Zone::Top) && self.board_group() == Some(to) {
+            return self.drop_on_strip(drag, to, 1, copy);
+        }
         if zone == Zone::Centre {
             let end = self.group(to).map_or(0, |g| g.tabs.len());
             return self.drop_on_strip(drag, to, end, copy);
@@ -340,6 +389,10 @@ impl Layout {
         } else {
             false
         }
+    }
+
+    fn board_group(&self) -> Option<u32> {
+        self.groups.iter().find(|g| g.tabs.contains(&Tab::Board)).map(|g| g.id)
     }
 
     /// Close the focused group and its tabs; false for the last group.
@@ -815,6 +868,7 @@ pub fn focus_number(s: &mut State, number: usize) -> bool {
 /// The focused tab decides what is selected: a session tab selects its session (and loads it); a
 /// file or diff tab reads its text. A group without tabs is the new-session view.
 pub(crate) fn follow(s: &mut State) {
+    s.layout.ensure_board(s.board.open);
     if !matches!(s.layout.focused().active_tab(), Some(Tab::Session(_))) {
         app::leave_timeline(s);
     }
@@ -831,6 +885,7 @@ pub(crate) fn follow(s: &mut State) {
         Some(Tab::DiffDoc(_)) => {}
         Some(Tab::Terminal(_)) => {}
         Some(Tab::Browser(_)) => {}
+        Some(Tab::Board) => crate::board::load(s),
         Some(Tab::History(tab)) => crate::git_history::ensure(s, &tab),
         Some(Tab::NewSession) => {
             crate::new_draft::enter(s, true, false);
@@ -926,6 +981,10 @@ pub(crate) fn close_tab_no_follow(s: &mut State, group: u32, tab: usize) -> bool
         s.layout.remove_group(group);
     }
     crate::editor::tabs::record_close(s, group, tab, &removed);
+    if removed == Tab::Board {
+        s.board.open = false;
+        s.layout.ensure_board(false);
+    }
     true
 }
 
@@ -1647,5 +1706,38 @@ mod tests {
         assert!(s.notice.is_none(), "shared dirty buffer needs no refusal");
         assert!(s.layout.group(first).is_none(), "the focused group closes");
         assert!(s.editor.bufs.contains_key(&file.id()), "shared dirty buffer stays");
+    }
+
+    #[test]
+    fn pinned_board_tab_cannot_move_or_copy_and_a_drop_at_zero_lands_at_one() {
+        let mut l = Layout::default();
+        set_group(&mut l, 1, vec![Tab::Session("s1".into()), Tab::Session("s2".into())], 0);
+        l.ensure_board(true);
+        assert_eq!(l.group(1).unwrap().tabs, vec![Tab::Board, Tab::Session("s1".into()), Tab::Session("s2".into())]);
+        assert_eq!(l.group(1).unwrap().active, Some(1), "injecting Board keeps the existing active tab");
+        let board_drag = TabDrag { group: 1, tab: Tab::Board };
+        assert!(!l.drop_on_strip(&board_drag, 1, 2, false), "Board cannot be reordered");
+        assert!(!l.drop_on_strip(&board_drag, 1, 2, true), "Board cannot be copied");
+        let s2 = TabDrag { group: 1, tab: Tab::Session("s2".into()) };
+        assert!(l.drop_on_strip(&s2, 1, 0, false));
+        assert_eq!(l.group(1).unwrap().tabs, vec![Tab::Board, Tab::Session("s2".into()), Tab::Session("s1".into())],
+            "a drop at index 0 lands after Board");
+
+        set_group(&mut l, 1, vec![Tab::Board, Tab::Session("s1".into())], 0);
+        let fresh = l.split_group(false).unwrap();
+        assert_ne!(fresh, 1);
+        assert!(l.group(fresh).unwrap().tabs.is_empty(), "split while Board is active copies no tab");
+        assert_eq!(l.groups.iter().filter(|g| g.tabs.contains(&Tab::Board)).count(), 1, "one Board only");
+        assert_eq!(l.group(1).unwrap().tabs[0], Tab::Board, "Board stays first in its group");
+        let board = TabDrag { group: 1, tab: Tab::Board };
+        assert!(!l.drop_on_strip(&board, fresh, 0, true), "Alt-copy never duplicates Board");
+        assert!(!l.drop_on_body(&board, fresh, Zone::Centre, true), "Alt-copy never duplicates Board on a body");
+        set_group(&mut l, fresh, vec![Tab::Session("s3".into()), Tab::Session("s4".into())], 0);
+        let s3 = TabDrag { group: fresh, tab: Tab::Session("s3".into()) };
+        assert!(l.drop_on_body(&s3, 1, Zone::Left, false), "a left-edge drop on Board's group puts the tab in it");
+        assert_eq!(l.group(1).unwrap().tabs[0], Tab::Board);
+        assert_eq!(l.group(1).unwrap().tabs[1], Tab::Session("s3".into()));
+        assert!(l.group(fresh).is_some(), "no split was made before Board");
+        assert_eq!(l.reading_order()[0], 1, "Board's group stays first in reading order");
     }
 }

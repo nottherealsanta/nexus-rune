@@ -30,7 +30,7 @@ pub enum LeftTab { Sessions, Files, Git, Search }
 
 /// What the centre column shows.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Centre { Session, Settings, Board }
+pub enum Centre { Session, Settings }
 
 #[derive(Clone, Debug)]
 pub struct Worktree {
@@ -205,6 +205,8 @@ pub struct State {
     pub automations: crate::automations::Automations,
     /// The ticket board (`board.open`), its scope, list, selection and rail count.
     pub board: crate::board::Board,
+    /// The measured width of the Board tab's pane (for its ticket panel layout).
+    pub board_width: f32,
     /// The New ticket dialog (`ticket.new`).
     pub ticket_new: crate::ticket_new::TicketNew,
     /// The new-session composer's schedule mode (`schedule.open`).
@@ -549,6 +551,7 @@ impl State {
             btw: None,
             automations: Default::default(),
             board: Default::default(),
+            board_width: 0.0,
             ticket_new: Default::default(),
             schedule: Default::default(),
             scheduled: Default::default(),
@@ -724,6 +727,7 @@ impl State {
             leader_focus: None,
         };
         crate::settings::restore_prefs(&mut state);
+        state.layout.ensure_board(state.board.open);
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
         crate::compose::dictation_test_fixture(&mut state);
         // Mobile with no saved address opens Connect first: the phone's screen, or the desktop one on a tablet.
@@ -1207,7 +1211,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
             crate::scheduled::load_rail(s);
             crate::automations::load_rail(s);
             crate::board::load_rail(s);
-            if s.centre == Centre::Board { crate::board::load(s); }
+            if crate::board::visible(s) { crate::board::load(s); }
             if !s.is_phone() { crate::resources::load(s); }
             load_selected(s);
         }
@@ -1745,7 +1749,7 @@ pub fn show_general(s: &mut State) {
     if crate::layout_store::switch_general(s) && s.layout.groups.iter().any(|g| !g.tabs.is_empty()) {
         crate::layout::follow(s);
     }
-    if s.centre == Centre::Board { crate::board::load(s); }
+    if crate::board::visible(s) { crate::board::load(s); }
 }
 
 pub fn press_project(s: &mut State, id: String) {
@@ -1760,7 +1764,7 @@ pub fn press_project(s: &mut State, id: String) {
     s.project = Some(id.clone());
     s.left_open = true;
     s.left_tab = LeftTab::Sessions;
-    if s.centre == Centre::Board { crate::board::load(s); }
+    if crate::board::visible(s) { crate::board::load(s); }
     load_worktrees(s, &id);
     crate::scheduled::load_sidebar(s);
     let first = s.model.roots_of(&id, false).first().map(|x| x.id.clone());
@@ -2362,8 +2366,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if s.quick_open.is_some() { crate::quick_open::close(s, tx); return true; }
         if s.centre == Centre::Settings { crate::settings::escape(s); return true; }
-        if s.centre == Centre::Board && crate::board_panel::escape(s, tx) { return true; }
-        if s.centre == Centre::Board { crate::board_panel::close(s); s.centre = Centre::Session; s.model.bump(); return true; }
+        if !s.is_phone() && crate::board::visible(s) && crate::board_panel::escape(s, tx) { return true; }
         if crate::ask::escape(s, tx) { return true; }
         if crate::compose::cancel_dictation(s) { return true; }
         if let Some((sid, hid, stopping)) = s.model.selected()

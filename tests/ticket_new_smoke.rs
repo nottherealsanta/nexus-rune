@@ -192,7 +192,8 @@ fn create_posts_the_ticket_and_shows_it_selected_on_the_board() {
     assert!(!r.keyed("ticket-new-title"), "the dialog closed: {:?}", r.texts());
     assert!(r.keyed("board-page"));
     assert!(r.keyed("board-card-NEX-14"), "new ticket on the board: {:?}", r.texts());
-    assert!(r.asked("GET", "/api/ticket?project=p1"), "the board reloaded: {:?}", r.requests);
+    assert!(r.asked("GET", "/api/ticket"), "the board reloaded with the default all-projects scope: {:?}", r.requests);
+    assert!(r.keyed("board"), "the Board tab is open");
 }
 
 #[test]

@@ -446,13 +446,14 @@ fn a_ticket_updated_event_refetches_and_keeps_the_draft_and_choice() {
 }
 
 #[test]
-fn escape_closes_the_panel_first_then_the_board() {
+fn escape_closes_the_panel_and_leaves_the_board_open() {
     let script = open_script("NEX-1", r#",{"t":3.0,"type":"key","name":"Escape"},{"t":4.0,"type":"key","name":"Escape"}"#);
     let after_one = run("esc-one", "1440x900", "light", &script, "3.5", Scenario::default());
     assert!(after_one.keyed("board-page"), "the board stays after closing the panel");
     assert!(!after_one.keyed("board-panel"), "the first Esc closed the panel");
     let after_two = run("esc-two", "1440x900", "light", &script, "4.6", Scenario::default());
-    assert!(!after_two.keyed("board-page"), "the second Esc closed the board");
+    assert!(after_two.keyed("board-page"), "the second Esc leaves the Board tab open");
+    assert!(after_two.keyed("board"), "the Board tab is still in the strip");
     assert!(!after_two.keyed("board-panel"));
 }
 

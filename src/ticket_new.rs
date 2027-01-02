@@ -6,7 +6,7 @@ use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Dialog, Kit, Select, SelectAppearance, SelectOption, SelectState, TextArea};
 use serde_json::json;
 
-use crate::app::{Centre, State};
+use crate::app::State;
 use crate::net;
 use crate::theme::Tokens;
 use crate::metrics as m;
@@ -144,18 +144,25 @@ fn finish_create(s: &mut State, id: &str, project_id: Option<&str>) {
             s.phone.all_projects = true;
         }
     } else {
-        s.centre = Centre::Board;
+        s.board.open = true;
         if !s.board.all && s.project.as_deref() != project_id {
             s.board.all = true;
             s.board.list = None;
             s.board.unavailable = false;
             s.board.error = None;
         }
+        s.layout.ensure_board(true);
     }
     s.board.selected = Some(id.to_owned());
     s.board.show_all_done = false;
     s.model.bump();
-    crate::board::load(s);
+    if s.is_phone() {
+        crate::board::load(s);
+    } else if let Some(gid) = s.layout.reading_order().first().copied() {
+        if let Some(ti) = s.layout.group(gid).and_then(|g| g.tabs.iter().position(|t| *t == crate::layout::Tab::Board)) {
+            crate::layout::activate(s, gid, ti);
+        }
+    }
     crate::board::load_rail(s);
     if s.is_phone() {
         crate::board_panel::open_ticket(s, id);

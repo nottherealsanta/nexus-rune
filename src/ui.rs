@@ -345,13 +345,6 @@ pub fn view(s: &State, cx: &mut rune::Cx<State>) -> El {
                 .child(group_box(s, s.layout.focus_id(), k, t, dark, w, true, &mut layer)))
     } else if s.centre == app::Centre::Settings {
         crate::settings::page_view(s, k, t, (w, h), inset, &mut layer)
-    } else if s.centre == app::Centre::Board {
-        let mut body = row().key("body").w_full().grow(1.0).min_h(0.0)
-            .child(rail(s, k, t, dark, &mut layer).key("rail"));
-        body = body.child(crate::board::page(s, k, t, w - RAIL_W, h - TOP_H, &mut layer));
-        col().w_full().h_full().fill(t.canvas)
-            .child(top_bar(s, k, t, dark, inset, w, false, &mut layer).key("top"))
-            .child(body)
     } else {
         let mut body = row().key("body").w_full().grow(1.0).min_h(0.0).child(rail(s, k, t, dark, &mut layer).key("rail"));
         if s.left_open { body = body.child(left_sidebar(s, k, t, dark, w).key("left")); }
@@ -580,6 +573,7 @@ pub(crate) fn waiting_elsewhere(m: &crate::model::Model) -> Vec<String> {
 #[allow(clippy::too_many_arguments)]
 fn top_bar(s: &State, k: &Kit, t: &Tokens, dark: bool, inset: f32, window_w: f32, tabs_on_top: bool, layer: &mut Vec<El>) -> El {
     let toggle = icon_button(&ic::PANEL_LEFT, "Toggle left sidebar", 32.0, false, t)
+        .key("left-toggle")
         .on_press(|s: &mut State| s.left_open = !s.left_open);
     // The sidebar button follows the window's own buttons; without them it sits over the rail.
     let lead = if inset > 0.0 { inset + 2.0 } else { 0.0 };
@@ -592,9 +586,8 @@ fn top_bar(s: &State, k: &Kit, t: &Tokens, dark: bool, inset: f32, window_w: f32
                 Some(k) => format!("{label}  {}", crate::commands::key_label(k)),
                 None => label.to_owned(),
             };
-            icon_button(i, label, 32.0, s.left_tab == which && s.centre != app::Centre::Board, t).key(label.to_owned()).help(tip)
+            icon_button(i, label, 32.0, s.left_tab == which, t).key(label.to_owned()).help(tip)
                 .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if s.centre == app::Centre::Board { crate::board_panel::close(s); s.centre = app::Centre::Session; }
                     app::show_left(s, which);
                     tx.instant();
                 })
@@ -704,7 +697,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
     let minute = (s.now / 60.0) as i64;
     let hovered_open = s.rail_hover.open.clone();
     let usage_open = s.usage_hover.open;
-    let mut rail_body = memo("rail", (m.version, s.project.clone(), s.general, s.left_open, minute, dark, (s.centre, s.board.needs_count), hovered_open.clone(), usage_open, s.project_rail_focused, s.session_list_focused, s.focused_rail_project.clone()), || {
+    let mut rail_body = memo("rail", (m.version, s.project.clone(), s.general, s.left_open, minute, dark, (s.centre, s.board.needs_count, crate::board::focused_active(s)), hovered_open.clone(), usage_open, s.project_rail_focused, s.session_list_focused, s.focused_rail_project.clone()), || {
         let marks = m.project_marks();
         let mut tiles = col().w_full().items_center().gap(6.0).pt(6.0).pb(8.0);
         let order: Vec<String> = m.ordered_projects().iter().map(|p| p.id.clone()).collect();
@@ -832,7 +825,7 @@ fn rail(s: &State, k: &Kit, t: &Tokens, dark: bool, layer: &mut Vec<El>) -> El {
             .child(col().key("foot").w_full().items_center().gap(4.0).pb(8.0)
                 .children((s.rail_automations > 0).then(|| foot(&ic::REFRESH, "Automations", "automations.open", false, true)))
                 .children((!s.rail_scheduled.is_empty()).then(|| foot(&ic::CLOCK, "Scheduled messages", "scheduled.open", false, true)))
-                .child(foot(&ic::BOARD, "Board", "board.open", s.centre == app::Centre::Board, false).label(crate::board::rail_label(s)).help(crate::board::rail_label(s)))
+                .child(foot(&ic::BOARD, "Board", "board.open", crate::board::focused_active(s), false).label(crate::board::rail_label(s)).help(crate::board::rail_label(s)))
                 .child(foot(&ic::MIC, "Recorder", "recorder.open", false, true))
                 .child(usage_btn)
                 .child(foot(&ic::PLUS, "Add project", "project.add", false, true))
@@ -1594,6 +1587,10 @@ fn group_body(s: &State, gid: u32, k: &Kit, t: &Tokens, dark: bool, window_w: f3
         Some(Tab::DiffDoc(id)) => crate::diff_view::doc_tab(s, id, t, window_w, Some(k)),
         Some(Tab::Terminal(id)) => crate::terminal_ui::view(s, id, k, t, dark),
         Some(Tab::Browser(id)) => crate::browser_pane::view(s, id, k, t, dark),
+        Some(Tab::Board) => {
+            let w = if s.board_width > 0.0 { s.board_width } else { window_w };
+            col().grow(1.0).w_full().h_full().min_w(0.0).min_h(0.0).child(crate::board::page(s, k, t, w, window_w, layer))
+        }
         Some(Tab::History(tab)) => crate::git_history::view(s, tab, k, t),
         None | Some(Tab::NewSession) if focused => {
             let mut c = col().grow(1.0).min_h(0.0).w_full();
@@ -1776,7 +1773,7 @@ fn terminal_status(s: &State, id: &str, looked_at: bool, t: &Tokens) -> El {
 }
 
 pub(crate) fn tab_key(tab: &Tab) -> String {
-    match tab { Tab::Session(id) => format!("s:{id}"), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::DiffDoc(id) => format!("e:{id}"), Tab::Terminal(id) => format!("t:{id}"), Tab::Browser(id) => format!("b:{id}"), Tab::History(h) => format!("h:{}:{}:{}", h.project, h.root, h.path.as_deref().unwrap_or("")), Tab::NewSession => "new-session-draft".to_owned() }
+    match tab { Tab::Session(id) => format!("s:{id}"), Tab::File(f) => format!("f:{}", f.id()), Tab::Diff(p, w) => format!("d:{}:{p}", w.as_deref().unwrap_or("")), Tab::DiffDoc(id) => format!("e:{id}"), Tab::Terminal(id) => format!("t:{id}"), Tab::Browser(id) => format!("b:{id}"), Tab::Board => "board".to_owned(), Tab::History(h) => format!("h:{}:{}:{}", h.project, h.root, h.path.as_deref().unwrap_or("")), Tab::NewSession => "new-session-draft".to_owned() }
 }
 
 /// A group's tabs: in the top bar (`top`) when it is the only group on screen, else over the group.
@@ -1816,6 +1813,7 @@ fn tab_strip(s: &State, gid: u32, top: bool, k: &Kit, t: &Tokens, layer: &mut Ve
             Tab::DiffDoc(id) => (if crate::compare::is_compare(s, id) { crate::compare::title_for(s, id).unwrap_or_else(|| "Compare".into()) } else { s.diff.docs.get(id).map_or_else(|| "Diff".to_owned(), |d| d.title.rsplit('/').next().unwrap_or(&d.title).to_owned()) }, Some(glyph(&ic::BRANCH, 12.0, t.muted))),
             Tab::Terminal(id) => (m_term_title(s, id), Some(terminal_status(s, id, focused && active, t))),
             Tab::Browser(id) => (crate::browser_pane::title(s, id), Some(glyph(&ic::WEB, 12.0, t.muted))),
+            Tab::Board => ("Board".to_owned(), Some(glyph(&ic::BOARD, 12.0, t.muted))),
             Tab::History(h) => (crate::git_history::title(h), Some(glyph(&ic::BRANCH, 12.0, t.muted))),
             Tab::NewSession => ("New session".to_owned(), Some(glyph(&ic::PLUS, 12.0, t.muted))),
         };
@@ -1858,7 +1856,7 @@ fn tab_strip(s: &State, gid: u32, top: bool, k: &Kit, t: &Tokens, layer: &mut Ve
                         el().key(format!("tab-dirty:{gid}:{ti}")).w(7.0).h(7.0).radius(3.5).fill(t.text)
                     });
                 }
-                inner
+                let mut inner = inner
                     .child(col().grow(1.0).shrink().min_w(0.0).h(24.0).child(title_view.w_full()))
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         if tx.press_clicks() >= 2 { crate::layout::pin_tab(s, gid, ti); }
@@ -1870,8 +1868,11 @@ fn tab_strip(s: &State, gid: u32, top: bool, k: &Kit, t: &Tokens, layer: &mut Ve
                     })
                     .on_secondary_press(move |s: &mut State, p: rune::PointerPress, _: &mut Tx| {
                         s.file_tabs.menu = Some(crate::editor::tabs::TabMenu { group: gid, tab: ti, at: (p.x, p.y) });
-                    })
-                    .drag_payload(crate::layout::TabDrag { group: drag_group, tab: drag_tab })
+                    });
+                if drag_tab != Tab::Board {
+                    inner = inner.drag_payload(crate::layout::TabDrag { group: drag_group, tab: drag_tab });
+                }
+                inner
             })
             .child(if close_shown {
                 el().pin(None, Some(0.0), Some(0.0), Some(0.0)).w(28.0).center().role("button").label(format!("Close {title} tab"))

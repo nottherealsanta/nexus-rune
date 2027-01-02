@@ -160,6 +160,7 @@ pub fn save(s: &mut State) {
     let Some(key) = s.layout_store.key.clone() else { return };
     let scope = scope(s);
     let mut layout = s.layout.clone();
+    layout.ensure_board(false);
     layout.new_draft = s.new_drafts.get(&scope).cloned();
     let Ok(value) = serde_json::to_string(&layout) else { return };
     if value == s.layout_store.saved { return; }
@@ -195,6 +196,7 @@ pub fn switch_general(s: &mut State) -> bool {
     s.layout_store.key = Some(GENERAL_LAYOUT_KEY.to_owned());
     s.layout_store.generation += 1;
     s.layout = saved.unwrap_or_default();
+    s.layout.ensure_board(s.board.open);
     if let Some(d) = s.layout.new_draft.take() { s.new_drafts.insert(GENERAL_LAYOUT_KEY.to_owned(), d); }
     crate::new_draft::restore(s, GENERAL_LAYOUT_KEY);
     s.layout_store.ever_loaded = true;
@@ -215,6 +217,7 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
             s.layout_store.project = Some(project.to_owned());
             s.layout_store.generation += 1;
             s.layout = Layout::default();
+            s.layout.ensure_board(s.board.open);
             crate::new_draft::restore(s, &format!("p:{project}"));
         }
         return false;
@@ -277,6 +280,7 @@ pub fn switch(s: &mut State, project: &str, directory: &str) -> bool {
     s.docs.files.clear();
     s.docs.diffs.clear();
     s.layout = saved.unwrap_or_default();
+    s.layout.ensure_board(s.board.open);
     if let Some(d) = s.layout.new_draft.take() { s.new_drafts.insert(next_key.clone(), d); }
     // The first entry before worktrees arrive uses a temporary project scope; carry its draft into the real layout.
     if old_key.is_none() && old_scope != next_key {
@@ -475,6 +479,107 @@ mod tests {
             "the dirty compare tab carries its attached file");
         assert!(s.diff.docs.get(cid).is_some_and(|d| d.files[0].sections[0].hunks[0].lines.iter().any(|l| l.text == "changed")),
             "the compare document is rebuilt from the dirty working buffer after the switch");
+        set_test_layouts_path(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn board_store_state(name: &str) -> (State, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("rune-layout-store-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        set_test_layouts_path(Some(dir.join("layouts.json")));
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        for (p, path) in [("a", "/tmp/a"), ("b", "/tmp/b")] {
+            s.worktrees.insert(p.into(), vec![crate::app::Worktree { path: path.into(), branch: None, main: true }]);
+        }
+        s.layout_store.ever_loaded = true;
+        (s, dir)
+    }
+
+    fn saved_tabs(tab: Tab) -> String {
+        let mut l = Layout::default();
+        l.groups[0].tabs = vec![tab];
+        l.groups[0].active = Some(0);
+        serde_json::to_string(&l).unwrap()
+    }
+
+    fn assert_board_first(s: &State) {
+        let first = s.layout.reading_order()[0];
+        assert_eq!(s.layout.group(first).unwrap().tabs[0], Tab::Board, "Board is index 0 of the first group");
+        assert_eq!(s.layout.groups.iter().flat_map(|g| &g.tabs).filter(|t| **t == Tab::Board).count(), 1, "exactly one Board tab");
+    }
+
+    #[test]
+    fn board_tab_stays_first_after_project_and_general_switches_and_saved_layout_restore() {
+        let (mut s, dir) = board_store_state("board-first");
+        let mut all = std::collections::HashMap::new();
+        all.insert(key("a", "main"), saved_tabs(Tab::Terminal("ta".into())));
+        all.insert(key("b", "main"), saved_tabs(Tab::Terminal("tb".into())));
+        all.insert(GENERAL_LAYOUT_KEY.to_owned(), saved_tabs(Tab::Terminal("tg".into())));
+        write(&serde_json::to_string(&all).unwrap()).unwrap();
+        s.project = Some("a".into());
+        s.board.open = true;
+        s.layout.ensure_board(true);
+        assert!(switch(&mut s, "a", "/tmp/a"));
+        assert_board_first(&s);
+        s.project = Some("b".into());
+        assert!(switch(&mut s, "b", "/tmp/b"));
+        assert_board_first(&s);
+        assert!(switch_general(&mut s));
+        assert_board_first(&s);
+        s.project = Some("a".into());
+        assert!(switch(&mut s, "a", "/tmp/a"));
+        assert_board_first(&s);
+        save(&mut s);
+        let stored = read().unwrap();
+        assert!(!stored.contains("\"Board\""), "Board is stripped from saved layouts: {stored}");
+        set_test_layouts_path(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_the_board_tab_removes_it_everywhere_and_batch_close_keeps_it() {
+        let (mut s, dir) = board_store_state("board-close");
+        let mut all = std::collections::HashMap::new();
+        all.insert(key("a", "main"), saved_tabs(Tab::Terminal("ta".into())));
+        all.insert(key("b", "main"), saved_tabs(Tab::Terminal("tb".into())));
+        write(&serde_json::to_string(&all).unwrap()).unwrap();
+        s.project = Some("a".into());
+        assert!(switch(&mut s, "a", "/tmp/a"));
+        crate::board::open(&mut s);
+        assert!(s.board.open);
+        assert_board_first(&s);
+        let gid = s.layout.reading_order()[0];
+        crate::layout::close(&mut s, gid, 0);
+        assert!(!s.board.open, "closing Board clears the global flag");
+        assert!(!s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::Board)), "removed from the current project");
+        s.project = Some("b".into());
+        assert!(switch(&mut s, "b", "/tmp/b"));
+        assert!(!s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::Board)), "no Board in another project");
+        s.project = Some("a".into());
+        assert!(switch(&mut s, "a", "/tmp/a"));
+        assert!(!s.layout.groups.iter().any(|g| g.tabs.contains(&Tab::Board)), "no Board after switching back");
+
+        crate::board::open(&mut s);
+        assert_board_first(&s);
+        let gid = s.layout.reading_order()[0];
+        let group = s.layout.groups.iter_mut().find(|g| g.id == gid).unwrap();
+        group.tabs = vec![Tab::Board, Tab::Terminal("t1".into()), Tab::Terminal("t2".into())];
+        group.active = Some(1);
+        crate::editor::tabs::close_others(&mut s, gid, 1);
+        assert_eq!(s.layout.group(gid).unwrap().tabs, vec![Tab::Board, Tab::Terminal("t1".into())], "close others keeps Board");
+        let group = s.layout.groups.iter_mut().find(|g| g.id == gid).unwrap();
+        group.tabs.push(Tab::Terminal("t2".into()));
+        group.active = Some(0);
+        crate::editor::tabs::close_others(&mut s, gid, 0);
+        assert_eq!(s.layout.group(gid).unwrap().tabs, vec![Tab::Board], "close others from Board keeps Board");
+        let group = s.layout.groups.iter_mut().find(|g| g.id == gid).unwrap();
+        group.tabs.push(Tab::Terminal("t1".into()));
+        group.active = Some(0);
+        crate::editor::tabs::close_right(&mut s, gid, 0);
+        assert_eq!(s.layout.group(gid).unwrap().tabs, vec![Tab::Board], "close to the right keeps Board");
+        assert!(s.board.open, "batch closes never close Board");
         set_test_layouts_path(None);
         let _ = std::fs::remove_dir_all(&dir);
     }

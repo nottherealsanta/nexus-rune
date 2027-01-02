@@ -6,8 +6,9 @@ use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 use serde_json::Value;
 
-use crate::app::{Centre, State};
+use crate::app::State;
 use crate::icons as ic;
+use crate::layout::Tab;
 use crate::net;
 use crate::theme::Tokens;
 use crate::metrics as m;
@@ -20,8 +21,9 @@ pub(crate) const EMPTY_BOARD_TEXT: &str =
     "A ticket is work you hand to an agent. It keeps the goal, the progress and any question for you.";
 
 /// The board's data, scope and selection, remembered while the app runs.
-#[derive(Default)]
 pub struct Board {
+    /// Whether the desktop Board tab is open (one global pinned tab, persisted).
+    pub open: bool,
     /// All projects (`a` or the switch); otherwise this project only.
     pub all: bool,
     /// Core's list for the current scope, `None` until the first answer.
@@ -38,6 +40,24 @@ pub struct Board {
     /// The ticket panel at the right (`board_panel.rs`).
     pub panel: crate::board_panel::Panel,
     seq: u64,
+}
+
+impl Default for Board {
+    fn default() -> Self {
+        Board {
+            open: false,
+            all: true,
+            list: None,
+            unavailable: false,
+            error: None,
+            selected: None,
+            show_all_done: false,
+            scope_open: false,
+            needs_count: 0,
+            panel: Default::default(),
+            seq: 0,
+        }
+    }
 }
 
 fn enc(s: &str) -> String {
@@ -167,7 +187,16 @@ fn done_slice<'a>(done: &[&'a Value], show_all: bool) -> Vec<&'a Value> {
 
 /// Whether the board is the page on screen (desktop centre view or the phone's Board tab).
 pub(crate) fn visible(s: &State) -> bool {
-    s.centre == Centre::Board || (s.is_phone() && s.phone.page == crate::phone::Page::Board)
+    if s.is_phone() {
+        s.phone.page == crate::phone::Page::Board
+    } else {
+        s.layout.groups.iter().any(|g| g.active_tab() == Some(&Tab::Board))
+    }
+}
+
+/// Whether the focused group's active tab is the Board tab (the rail icon's highlighted state).
+pub(crate) fn focused_active(s: &State) -> bool {
+    !s.is_phone() && s.layout.focused().active_tab() == Some(&Tab::Board)
 }
 
 /// The scope the board shows: the desktop switch or, on the phone, Sessions' project switcher.
@@ -175,10 +204,8 @@ pub(crate) fn scope(s: &State) -> (bool, Option<&str>) {
     if s.is_phone() {
         (s.phone.page == crate::phone::Page::Board && !s.general && s.phone.all_projects,
          if s.general { None } else { s.project.as_deref() })
-    } else if s.general {
-        (true, None)
     } else {
-        (s.board.all, s.project.as_deref())
+        (s.board.all, if s.general { None } else { s.project.as_deref() })
     }
 }
 
@@ -194,11 +221,16 @@ pub fn open(s: &mut State) {
         return;
     }
     crate::board_panel::close(s);
-    s.centre = Centre::Board;
+    s.board.open = true;
     s.board.selected = None;
     s.board.show_all_done = false;
+    s.layout.ensure_board(true);
+    if let Some(gid) = s.layout.reading_order().first().copied() {
+        if let Some(ti) = s.layout.group(gid).and_then(|g| g.tabs.iter().position(|t| *t == Tab::Board)) {
+            crate::layout::activate(s, gid, ti);
+        }
+    }
     s.model.bump();
-    load(s);
 }
 
 /// The switch: remember the scope for this session and read the board again.
@@ -597,7 +629,7 @@ fn new_ticket_button(key: &str, t: &Tokens) -> El {
 
 /// The page title's switch: this project's tickets or every project's.
 fn scope_switch(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
-    let project = s.project.as_ref().and_then(|p| s.model.projects.get(p)).map(|p| p.name.clone());
+    let project = if s.general { None } else { s.project.as_ref().and_then(|p| s.model.projects.get(p)).map(|p| p.name.clone()) };
     let here = project.unwrap_or_else(|| "No project".to_owned());
     let (all_now, _) = scope(s);
     let name = if all_now { "All projects".to_owned() } else { here.clone() };
@@ -628,7 +660,7 @@ fn scope_switch(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
 
 /// The Board centre view.
 pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>) -> El {
-    let beside = s.board.panel.open && w - crate::board_panel::PANEL_W >= 720.0;
+    let beside = s.board.panel.open && w - crate::board_panel::PANEL_W >= 640.0;
     let edge = if beside || w < 1000.0 { 28.0 } else { 40.0 };
     let note = |key: &str, words: String| el().w_full().grow(1.0).center()
         .child(text(words).font(BASE).color(t.muted).wrap().max_w(440.0).key(key.to_owned()));
@@ -665,7 +697,14 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
     let main = col().key("board-main").grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).justify_start().child(header)
         .child(body.key("board-list").focusable(true).no_focus_ring()
             .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| key(s, ev, tx)));
-    let mut page = row().key("board-page").grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).items_stretch().fill(t.canvas).child(main);
+    let mut page = row().key("board-page").grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0).items_stretch().fill(t.canvas)
+        .on_layout_tx(|s: &mut State, [_, _, w, _], tx: &mut Tx| {
+            if (s.board_width - w).abs() > 0.5 {
+                s.board_width = w;
+                tx.live_only();
+            }
+        })
+        .child(main);
     if s.board.panel.open {
         let panel = crate::board_panel::view(s, k, t, h, layer);
         page = page.child(if beside { panel } else {
@@ -848,5 +887,26 @@ mod tests {
             .expect("Show all is drawn");
         let last_y = cards.iter().map(|e| e.rect[1]).fold(f32::NEG_INFINITY, f32::max);
         assert!(show.rect[1] > last_y, "Show all sits after the last Done row: show={:?} last_y={last_y}", show.rect);
+    }
+
+    #[test]
+    fn desktop_scope_defaults_to_all_and_survives_project_and_general_switches() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        s.general = false;
+        s.project = Some("p1".into());
+        assert_eq!(scope(&s), (true, Some("p1")), "the default scope is all projects");
+        s.general = true;
+        assert_eq!(scope(&s), (true, None), "General keeps the all-projects scope");
+        s.general = false;
+        s.project = Some("p2".into());
+        assert_eq!(scope(&s), (true, Some("p2")), "switching project keeps the all-projects scope");
+        s.board.all = false;
+        assert_eq!(scope(&s), (false, Some("p2")), "the picker filter still narrows to the project");
+        s.general = true;
+        assert_eq!(scope(&s), (false, None), "General does not reset the filter");
+        s.general = false;
+        s.project = Some("p1".into());
+        assert_eq!(scope(&s), (false, Some("p1")), "switching project does not reset the filter");
     }
 }

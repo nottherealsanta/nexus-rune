@@ -275,7 +275,7 @@ pub enum BatchClose { Others, Right }
 fn batch_targets(s: &State, group: u32, tab: usize, kind: BatchClose) -> Vec<(u32, Tab)> {
     let Some(g) = s.layout.group(group) else { return Vec::new() };
     g.tabs.iter().enumerate().filter_map(|(i, t)| {
-        let take = match kind { BatchClose::Others => i != tab, BatchClose::Right => i > tab };
+        let take = !matches!(t, Tab::Board) && match kind { BatchClose::Others => i != tab, BatchClose::Right => i > tab };
         take.then(|| (group, t.clone()))
     }).collect()
 }

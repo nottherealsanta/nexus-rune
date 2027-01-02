@@ -2995,8 +2995,10 @@ fn board_body(path: &str, d: &Deleted) -> Option<String> {
 #[test]
 fn board_shows_tickets_and_captures_the_screenshots() {
     let open = r#"[{"t":1.4,"type":"tap","key":"Board"}]"#;
-    let all =
-        r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.7,"type":"tap","key":"board-scope"},{"t":2.1,"type":"tap","key":"board-scope-all"}]"#;
+    let project =
+        r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.7,"type":"tap","key":"board-scope"},{"t":2.1,"type":"tap","key":"board-scope-project"}]"#;
+    let split = r#"[{"t":1.4,"type":"tap","key":"tabs-menu-1-trigger"},{"t":1.8,"type":"tap","key":"layout.split_right"},
+        {"t":2.4,"type":"tap","key":"Board"}]"#;
     for size in ["1440x900", "1024x800"] {
         let tag = if size.starts_with("1440") {
             "1440"
@@ -3014,6 +3016,7 @@ fn board_shows_tickets_and_captures_the_screenshots() {
                 fake_core(board_body),
             );
             assert!(r.keyed("board-page"), "{project_name}: {:?}", r.texts());
+            assert!(!r.keyed("board-panel"), "{project_name}: no panel until a card opens");
             for want in [
                 "To do",
                 "Working",
@@ -3034,18 +3037,21 @@ fn board_shows_tickets_and_captures_the_screenshots() {
                     && r.keyed("board-card-NEX-5")
             );
             assert!(
-                !r.keyed("board-card-SRC-4"),
-                "{project_name}: another project's ticket in this-project scope"
+                r.keyed("board-card-SRC-4") && r.keyed("board-card-GEN-1"),
+                "{project_name}: the default board shows every project's tickets"
             );
             assert!(
-                !r.keyed("board-card-GEN-1"),
-                "{project_name}: global ticket in this-project scope"
-            );
-            assert!(
-                r.log.iter().any(|l| l == "GET /api/ticket?project=p1"),
+                r.log.iter().any(|l| l == "GET /api/ticket"),
                 "{project_name}: {:?}",
                 r.log
             );
+            for want in ["Decision · NEX-1 · nexus", "In session · SRC-4 · search", "GEN-1 · Global"] {
+                assert!(
+                    r.texts().contains(&want),
+                    "{project_name}: missing project name {want:?}: {:?}",
+                    r.texts()
+                );
+            }
             let y = |id: &str| {
                 el_with_key(&r, id)
                     .and_then(|e| e["rect"][1].as_f64())
@@ -3066,26 +3072,91 @@ fn board_shows_tickets_and_captures_the_screenshots() {
                 &all_name,
                 size,
                 Some("s1"),
-                Some(all),
+                Some(project),
                 "3.2",
                 fake_core(board_body),
             );
             assert!(a.keyed("board-page"), "{all_name}: {:?}", a.texts());
-            for want in ["Decision · NEX-1 · nexus", "In session · SRC-4 · search", "GEN-1 · Global"] {
-                assert!(
-                    a.texts().contains(&want),
-                    "{all_name}: missing project name {want:?}: {:?}",
-                    a.texts()
-                );
-            }
-            assert!(a.keyed("board-card-SRC-4") && a.keyed("board-card-GEN-1"));
+            assert!(a.keyed("board-card-NEX-3") && a.keyed("board-card-NEX-1"));
+            assert!(!a.keyed("board-card-SRC-4") && !a.keyed("board-card-GEN-1"), "{all_name}: project scope filters the others");
             assert!(
-                a.log.iter().any(|l| l == "GET /api/ticket"),
+                a.log.iter().any(|l| l == "GET /api/ticket?project=p1"),
                 "{all_name}: {:?}",
                 a.log
             );
+
+            let tab_name = format!("board-tab-{tag}-{theme}");
+            let t = run_client_at(
+                &tab_name,
+                size,
+                Some("s1"),
+                Some(open),
+                "2.8",
+                fake_core(board_body),
+            );
+            assert!(t.keyed("board-page"), "{tab_name}: board is active");
+            assert!(t.keyed("board") && t.keyed("s:s1"), "{tab_name}: Board and the session tab are both in the strip");
+            assert!(t.keyed("Sessions") && t.keyed("s1"), "{tab_name}: the left sidebar lists the session");
+            let board_x = el_with_key(&t, "board").and_then(|e| e["rect"][0].as_f64()).unwrap();
+            let session_x = el_with_key(&t, "s:s1").and_then(|e| e["rect"][0].as_f64()).unwrap();
+            assert!(board_x < session_x, "{tab_name}: Board is the first tab");
+
+            let split_name = format!("board-split-{tag}-{theme}");
+            let sp = run_client_at(
+                &split_name,
+                size,
+                Some("s1"),
+                Some(split),
+                "4.0",
+                fake_core(board_body),
+            );
+            assert!(sp.keyed("board-page") && sp.keyed("s:s1"), "{split_name}: Board and the session show in split groups");
+            assert!(sp.keyed("group-1") && sp.keyed("group-2"), "{split_name}: two groups are drawn");
+            assert_eq!(sp.elements.iter().filter(|e| e.get("key").and_then(|k| k.as_str()) == Some("board")).count(), 1,
+                "{split_name}: Board is not duplicated in the split");
         }
     }
+}
+
+#[test]
+fn board_tab_keeps_the_sidebar_and_opens_sessions_with_board_first() {
+    let hidden = run_client_at(
+        "board-tab-sidebar-hidden",
+        "1200x800",
+        Some("s1"),
+        Some(r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":2.1,"type":"tap","key":"left-toggle"}]"#),
+        "3.2",
+        fake_core(board_body),
+    );
+    assert!(hidden.keyed("board-page"), "Board stays open when the sidebar hides");
+    assert!(hidden.keyed("board"), "the Board tab stays in the strip");
+    assert!(!hidden.keyed("s1"), "the sidebar session list hides");
+
+    let shown = run_client_at(
+        "board-tab-sidebar-shown",
+        "1200x800",
+        Some("s1"),
+        Some(r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":2.1,"type":"tap","key":"left-toggle"},{"t":2.8,"type":"tap","key":"left-toggle"}]"#),
+        "4.0",
+        fake_core(board_body),
+    );
+    assert!(shown.keyed("board-page"), "Board stays active while the sidebar shows again");
+    assert!(shown.keyed("Sessions") && shown.keyed("s1"), "the session list and its tabs show beside Board");
+
+    let opened = run_client_at(
+        "board-tab-session-click",
+        "1200x800",
+        Some("s1"),
+        Some(r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":2.1,"type":"tap","key":"left-toggle"},{"t":2.8,"type":"tap","key":"left-toggle"},{"t":3.5,"type":"tap","key":"s1"}]"#),
+        "4.5",
+        fake_core(board_body),
+    );
+    assert!(!opened.keyed("board-page"), "clicking the session opens its tab");
+    assert!(opened.keyed("s:s1") && opened.keyed("board"), "the session tab opens beside the pinned Board tab");
+    let board_x = el_with_key(&opened, "board").and_then(|e| e["rect"][0].as_f64()).unwrap();
+    let session_x = el_with_key(&opened, "s:s1").and_then(|e| e["rect"][0].as_f64()).unwrap();
+    assert!(board_x < session_x, "Board stays the first tab after opening a session");
+    assert_eq!(opened.elements.iter().filter(|e| e.get("key").and_then(|k| k.as_str()) == Some("board")).count(), 1);
 }
 
 fn resume_body(path: &str, d: &Deleted) -> Option<String> {

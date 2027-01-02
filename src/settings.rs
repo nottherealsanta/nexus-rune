@@ -51,6 +51,7 @@ struct ClientPrefs {
     auto_save: Option<String>,
     general: Option<bool>,
     project: Option<String>,
+    board_open: Option<bool>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -116,6 +117,7 @@ pub fn restore_prefs(s: &mut State) {
         s.file_tabs.auto_save = p.auto_save.as_deref().map(crate::editor::tabs::AutoSave::parse).unwrap_or_default();
         s.general = p.general.unwrap_or(false);
         if let Some(project) = p.project.filter(|p| !p.is_empty()) { s.project = Some(project); }
+        s.board.open = p.board_open.unwrap_or(false);
     }
     s.saved_prefs = prefs_json(s);
 }
@@ -134,6 +136,7 @@ fn prefs_json(s: &State) -> String {
         auto_save: Some(s.file_tabs.auto_save.key().to_owned()),
         general: if s.is_phone() { None } else { Some(s.general) },
         project: if s.is_phone() { None } else { s.project.clone() },
+        board_open: if s.is_phone() { None } else { Some(s.board.open) },
     };
     serde_json::to_string(&p).unwrap_or_default()
 }
@@ -2870,6 +2873,7 @@ mod tests {
             turn_rail: Some(false), scrollbar: Some(true), anchor_prompt: Some(true), zoom: Some(1.25),
             auto_save: Some("after delay".into()),
             general: Some(true), project: Some("p1".into()),
+            board_open: Some(true),
         };
         assert_eq!(serde_json::from_str::<ClientPrefs>(&serde_json::to_string(&p).unwrap()).unwrap(), p);
         assert_eq!(serde_json::from_str::<ClientPrefs>("{}").unwrap(), ClientPrefs::default());

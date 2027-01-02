@@ -618,19 +618,26 @@ fn live_general_events_reload_the_agents_list() {
 }
 
 #[test]
-fn the_board_in_general_shows_all_projects_and_leaving_returns_to_the_project_board() {
+fn board_tab_shows_all_projects_and_stays_pinned_across_general_and_projects() {
     let fixture = Fixture::projects(&["p1", "p2"]);
     let project = run("board-project", r#"[{"t":1.5,"type":"tap","key":"Board"}]"#, fixture.clone());
-    assert!(project.has_key("board-card-P1-1"), "the project board lists its ticket: {:?}", project.texts());
-    assert!(!project.has_key("board-card-P2-1"), "the project board hides another project's ticket");
+    assert!(project.has_key("board-card-P1-1") && project.has_key("board-card-P2-1"),
+        "the board opens on all projects' tickets: {:?}", project.texts());
+    assert!(project.requests.iter().any(|r| r.as_str() == "GET /api/ticket"), "the board loads the all-projects list: {:?}", project.requests);
     let general = run("board-general", r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.9,"type":"tap","key":"general"}]"#, fixture.clone());
     assert!(general.has_key("board-card-P1-1") && general.has_key("board-card-P2-1"),
         "General's board shows every project's tickets: {:?}", general.texts());
-    assert!(general.requests.iter().any(|r| r.as_str() == "GET /api/ticket"), "General loads the all-projects list: {:?}", general.requests);
-    let back = run("board-leave-general", r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.9,"type":"tap","key":"general"},{"t":2.4,"type":"tap","key":"p1"}]"#, fixture);
-    assert!(back.has_key("board-card-P1-1") && !back.has_key("board-card-P2-1"),
-        "leaving General returns to the project's board: {:?}", back.texts());
-    assert!(back.requests.iter().any(|r| r.as_str() == "GET /api/ticket?project=p1"), "the project board loads again: {:?}", back.requests);
+    assert!(general.has_key("board"), "Board is an ordinary tab in General");
+    let back = run_in_fresh(
+        "board-leave-general",
+        r#"[{"t":1.4,"type":"tap","key":"Board"},{"t":1.9,"type":"tap","key":"general"},{"t":2.4,"type":"tap","key":"p1"},{"t":3.0,"type":"tap","key":"board"}]"#,
+        fixture, Some("s1"), "4.0",
+    );
+    assert!(back.has_key("board-card-P1-1") && back.has_key("board-card-P2-1"),
+        "switching to the project keeps the all-projects scope: {:?}", back.texts());
+    assert!(!back.requests.iter().any(|r| r.as_str() == "GET /api/ticket?project=p1"), "the scope did not switch to the project: {:?}", back.requests);
+    assert!(back.has_key("board") && back.has_key("s:s1"), "the project layout has Board first beside its session tab");
+    assert!(back.rect("board")[0] < back.rect("s:s1")[0], "Board is the first tab in the project layout");
 }
 
 #[test]
