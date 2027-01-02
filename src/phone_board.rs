@@ -97,7 +97,7 @@ impl Entry {
 fn entries(s: &State) -> Vec<Entry> {
     let Some(list) = s.board.list.as_deref() else { return Vec::new(); };
     let (all, project) = board::scope(s);
-    let c = board::columns(list, all, project);
+    let c = board::columns(list, all, project, |v| board::working(s, v));
     let mut out = Vec::new();
     let needs: Vec<&Value> = c.progress.iter().copied().filter(|v| needs_you(v).is_some()).collect();
     let working: Vec<&Value> = c.progress.iter().copied().filter(|v| needs_you(v).is_none()).collect();
@@ -161,7 +161,7 @@ fn ticket_row(s: &State, v: &Value, needs: bool, all: bool, t: &Tokens, _w: f32)
     let id = v["id"].as_str().unwrap_or_default();
     let title = board::title_of(v);
     let status = v["status"].as_str().unwrap_or("todo");
-    let busy = v["session"]["busy"].as_bool() == Some(true);
+    let busy = board::working(s, v);
     let at = |x: &Value| x.as_f64().filter(|x| *x > 0.0).map(|x| crate::fmt::rel_time(x, s.now)).filter(|x| !x.is_empty());
     let n = needs_you(v).unwrap_or(&Value::Null);
     let when = match status { "in_progress" if needs => at(&n["asked"]), "in_progress" => at(&v["updated"]), "done" => at(&v["done_at"]).or_else(|| at(&v["updated"])), _ => None };
@@ -271,7 +271,7 @@ pub fn ticket_page(s: &State, k: &Kit, t: &Tokens, dark: bool, top: f32, home: f
             let waited = n["asked"].as_f64().filter(|x| *x > 0.0).map(|x| crate::fmt::rel_time(x, s.now)).unwrap_or_default();
             (format!("Waiting for you {waited}").trim_end().to_owned(), t.warning)
         }
-        None if detail.is_some_and(|d| d["session"]["busy"] == true) => ("Working".to_owned(), t.info),
+        None if detail.is_some_and(|d| board::working(s, d)) => ("Working".to_owned(), t.info),
         None => (status_word(status).to_owned(), t.muted),
     };
     let sub = text(format!("{proj} · {word}")).font(style::note(400.0)).color(ink).truncate();
@@ -409,7 +409,7 @@ fn sections(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens, dark: bool) -> 
             let sid = se["id"].as_str().unwrap_or("");
             if sid.is_empty() { continue; }
             let title = se["title"].as_str().filter(|x| !x.trim().is_empty()).unwrap_or(sid);
-            let busy = se["busy"].as_bool() == Some(true);
+            let busy = se["busy"].as_bool() == Some(true) || s.model.busy(sid);
             let archived = se["archived"].as_bool() == Some(true);
             let sidc = sid.to_owned();
             let mut line = row().w_full().gap(8.0).center_y()

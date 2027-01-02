@@ -26,6 +26,8 @@ struct Scenario {
     short: bool,
     /// The board has no tickets at all.
     empty: bool,
+    /// SRC-6's idle session has 2 shells and 2 browser tabs in its tree; `Some(true)`: its subagent is working.
+    subagent: Option<bool>,
 }
 
 struct Seen {
@@ -273,11 +275,19 @@ fn serve(mut conn: TcpStream, seen: Arc<Mutex<Seen>>) {
 
     match (method.as_str(), bare.as_str()) {
         (_, "/api/info") => write_json(&mut conn, "200 OK", r#"{"pid":4242,"home":"/tmp/nexus-rune-panel/home"}"#),
-        (_, "/api/snapshot") => write_json(&mut conn, "200 OK", &format!(
+        ("GET", "/api/browser/tabs") if seen.lock().unwrap().scenario.subagent.is_some() => write_json(&mut conn, "200 OK",
+            r#"{"tabs":[{"id":"T1","session":"s_src6","title":"Docs","url":"https://a.test"},{"id":"T2","session":"s_child","title":"App","url":"https://b.test"},{"id":"T3","session":"s1","title":"Other","url":"https://c.test"}]}"#),
+        (_, "/api/snapshot") => {
+            let sessions = seen.lock().unwrap().scenario.subagent.map_or_else(|| SESSION.to_owned(), |works| format!(
+                r#"{SESSION},{{"id":"s_src6","project_id":"p2","title":"Ranking","agent":"build","model":"m/one","status":"idle","running_shells":2,"revision":1,"created":1.0,"updated":1.0,"archived":false}},
+                   {{"id":"s_child","project_id":"p2","parent_id":"s_src6","title":"Child","agent":"quick","model":"m/one","status":"{}","revision":1,"created":1.0,"updated":1.0,"archived":false}}"#,
+                if works { "busy" } else { "idle" }));
+            write_json(&mut conn, "200 OK", &format!(
             r#"{{"watermark":{{"generation":"log_p","head":1,"head_cursor":"log_p:1","floor":0}},
                 "projects":[{{"id":"p1","name":"smoke","path":"/tmp/nexus-rune-smoke","position":0,"status":"current","created":1.0}},
                             {{"id":"p2","name":"search","path":"/tmp/nexus-rune-search","position":1,"status":"current","created":1.0}}],
-                "sessions":[{SESSION}],"running":[],"approvals":[],"questions":[]}}"#)),
+                "sessions":[{sessions}],"running":[],"approvals":[],"questions":[]}}"#));
+        }
         (_, "/api/model") => write_json(&mut conn, "200 OK", r#"{"models":[]}"#),
         (_, "/api/config") => write_json(&mut conn, "200 OK", r#"{"values":{},"revision":"rev1"}"#),
         (_, "/api/manager") => write_json(&mut conn, "200 OK", r#"{"enabled":false}"#),
@@ -560,6 +570,23 @@ fn comment_box_takes_focus_after_the_panel_scrolls() {
         "the comment box took the text after scrolling: {:?}",
         r.texts
     );
+}
+
+#[test]
+fn a_card_shows_its_subagents_at_work_and_its_shells_and_browser_tabs() {
+    let script = r#"[{"t":1.4,"type":"tap","key":"Board"}]"#;
+    for works in [true, false] {
+        for theme in ["light", "dark"] {
+            let name = format!("board-open-work-{}-{theme}", if works { "subagent" } else { "idle" });
+            let r = run(&name, "1440x900", theme, script, "2.8", Scenario { subagent: Some(works), ..Default::default() });
+            assert_eq!(r.keyed("board-working-SRC-6"), works, "{name}: working mark");
+            assert_eq!(r.keyed("row-running-shells-SRC-6"), !works, "{name}: idle shell mark");
+            assert!(r.keyed("board-shells-SRC-6") && r.keyed("board-tabs-SRC-6"), "{name}: {:?}", r.texts);
+            let label = r.el("board-card-SRC-6").unwrap()["label"].as_str().unwrap().to_owned();
+            assert_eq!(label.contains(", working"), works, "{label}");
+            assert!(label.ends_with(", 2 shells running, 2 browser tabs"), "another session's tab is not counted: {label}");
+        }
+    }
 }
 
 #[test]

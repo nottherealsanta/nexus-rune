@@ -1230,7 +1230,7 @@ pub(crate) fn running_shells_label(running_shells: u64) -> String {
     if running_shells == 1 { "shell running".into() } else { format!("{running_shells} shells running") }
 }
 
-fn running_shells_mark(id: &str, t: &Tokens) -> El {
+pub(crate) fn running_shells_mark(id: &str, t: &Tokens) -> El {
     el().key(format!("row-running-shells-{id}")).absolute(SHELL_MARK_X, SHELL_MARK_Y)
         .size(SHELL_MARK_SIDE, SHELL_MARK_SIDE).a11y_hidden()
         .dot_cycle(DotCycle { view: SHELL_MARK_SIDE, color: t.accent, fps: SHELL_PULSE_FPS, dots: shell_dots(), essential: false })

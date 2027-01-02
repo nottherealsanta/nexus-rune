@@ -897,7 +897,7 @@ pub(crate) fn sections(s: &State, id: &str, d: &Value, k: &Kit, t: &Tokens) -> E
                 continue;
             }
             let title = se["title"].as_str().filter(|x| !x.trim().is_empty()).unwrap_or(sid);
-            let busy = se["busy"].as_bool() == Some(true);
+            let busy = se["busy"].as_bool() == Some(true) || s.model.busy(sid);
             let archived = se["archived"].as_bool() == Some(true);
             let mut line = row().w_full().gap(6.0).center_y()
                 .child(text(title.to_owned()).font(BASE).color(t.text).truncate().grow(1.0).shrink().min_w(0.0));

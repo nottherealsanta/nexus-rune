@@ -90,6 +90,18 @@ fn is_busy(v: &Value) -> bool {
     v["session"]["busy"].as_bool() == Some(true)
 }
 
+/// Whether anything works on the ticket: its session or any subagent under it. Core's `busy` is the main
+/// agent's alone, which is idle while it waits for its subagents.
+pub(crate) fn working(s: &State, v: &Value) -> bool {
+    is_busy(v) || v["session"]["id"].as_str().is_some_and(|id| s.model.busy(id))
+}
+
+/// What the ticket's session and its subagents keep open: running shells and browser tabs.
+fn open_work(s: &State, v: &Value) -> (u64, usize) {
+    let Some(ses) = v["session"]["id"].as_str().and_then(|id| s.model.sessions.get(id)) else { return (0, 0) };
+    (ses.running_shells, s.resources.tabs.iter().filter(|tab| s.model.in_tree(&tab.session, &ses.id)).count())
+}
+
 fn scope_tickets<'a>(tickets: &'a [Value], all: bool, project: Option<&str>) -> Vec<&'a Value> {
     if all {
         return tickets.iter().collect();
@@ -112,7 +124,7 @@ pub struct Columns<'a> {
     pub done: Vec<&'a Value>,
 }
 
-pub fn columns<'a>(tickets: &'a [Value], all: bool, project: Option<&str>) -> Columns<'a> {
+pub fn columns<'a>(tickets: &'a [Value], all: bool, project: Option<&str>, working: impl Fn(&Value) -> bool) -> Columns<'a> {
     let visible = scope_tickets(tickets, all, project);
     let mut todo = Vec::new();
     let mut progress = Vec::new();
@@ -134,7 +146,7 @@ pub fn columns<'a>(tickets: &'a [Value], all: bool, project: Option<&str>) -> Co
         let rank = |v: &Value| {
             if needs_you(v).is_some() {
                 0
-            } else if is_busy(v) {
+            } else if working(v) {
                 1
             } else {
                 2
@@ -331,7 +343,7 @@ fn ordered_ids(s: &State) -> Vec<String> {
         return Vec::new();
     };
     let (all, project) = scope(s);
-    let c = columns(list, all, project);
+    let c = columns(list, all, project, |v| working(s, v));
     let mut ids: Vec<String> = Vec::new();
     for group in [
         c.todo.clone(),
@@ -484,12 +496,16 @@ fn card(s: &State, k: &Kit, t: &Tokens, v: &Value) -> El {
     let title = title_of(v);
     let selected = s.board.selected.as_deref() == Some(id);
     let needs = needs_you(v);
-    let busy = is_busy(v);
+    let busy = working(s, v);
+    let (shells, tabs) = open_work(s, v);
     let error = v["error"].as_str().filter(|x| !x.trim().is_empty());
     let mark = if needs.is_some() {
         Some(crate::ui::needs_mark(t, 8.0))
     } else if busy {
-        Some(rune_kit::Spinner::new().size(12.0).color(t.info).build(k))
+        Some(rune_kit::Spinner::new().size(12.0).color(t.info).build(k).key(format!("board-working-{id}")))
+    } else if crate::ui::show_running_shells(shells, busy) {
+        // As on a session row: nobody works, but a shell still runs.
+        Some(el().size(16.0, 20.0).child(crate::ui::running_shells_mark(id, t)))
     } else {
         None
     };
@@ -520,6 +536,11 @@ fn card(s: &State, k: &Kit, t: &Tokens, v: &Value) -> El {
     }
     foot = foot.child(el().grow(1.0));
     if let Some((done, total)) = checks(v) { foot = foot.child(text(format!("✓ {done}/{total}")).font(MONO).color(t.muted)); }
+    for (key, icon, n) in [("shells", &ic::SHELL, shells as usize), ("tabs", &ic::WEB, tabs)] {
+        if n == 0 { continue; }
+        foot = foot.child(row().key(format!("board-{key}-{id}")).gap(5.0).center_y().child(rune::icon(icon, 12.0).color(t.muted))
+            .child(text(n.to_string()).font(MONO).color(t.muted)));
+    }
     if needs.is_none() {
         if let Some((working, total)) = subagents(s, v) {
             let ink = if working > 0 { t.text } else { t.muted };
@@ -527,11 +548,13 @@ fn card(s: &State, k: &Kit, t: &Tokens, v: &Value) -> El {
                 .child(text(format!("{working}/{total}")).font(MONO).color(ink)));
         }
     }
-    let label = format!(
+    let mut label = format!(
         "{title}, {id}{}{}",
         if needs.is_some() { ", needs you" } else { "" },
         if busy { ", working" } else { "" }
     );
+    if shells > 0 { label.push_str(&format!(", {}", crate::ui::running_shells_label(shells))); }
+    if tabs > 0 { label.push_str(&format!(", {tabs} browser {}", if tabs == 1 { "tab" } else { "tabs" })); }
     let body = col().gap(3.0).px(13.0).py(11.0).radius(m::RADIUS_CARD)
         .border(1.0, if selected { t.secondary } else { t.border })
         .child(head)
@@ -673,7 +696,7 @@ pub fn page(s: &State, k: &Kit, t: &Tokens, w: f32, h: f32, layer: &mut Vec<El>)
         body = body.child(note("board-error", format!("Couldn't load tickets: {e}")));
     } else if let Some(list) = s.board.list.as_deref() {
         let (all, project) = scope(s);
-        let c = columns(list, all, project);
+        let c = columns(list, all, project, |v| working(s, v));
         if c.todo.is_empty() && c.progress.is_empty() && c.done.is_empty() {
             can_add = false;
             body = body.child(el().w_full().grow(1.0).center().child(col().key("board-empty").gap(14.0).items_center()
@@ -741,7 +764,7 @@ mod tests {
     fn columns_follow_the_contract_order_with_needs_you_pinned_first() {
         let f = fixture();
         let list = f["tickets"].as_array().unwrap();
-        let c = columns(list, true, None);
+        let c = columns(list, true, None, is_busy);
         assert_eq!(
             ids(&c.progress),
             ["NEX-3", "NEX-1", "NEX-2", "SRC-4", "NEX-5", "SRC-6"]
@@ -788,7 +811,7 @@ mod tests {
     fn scope_switch_filters_by_project_and_all_projects_includes_global() {
         let f = fixture();
         let list = f["tickets"].as_array().unwrap();
-        let this = columns(list, false, Some("p1"));
+        let this = columns(list, false, Some("p1"), is_busy);
         let this_ids: Vec<&str> = this
             .todo
             .iter()
@@ -803,7 +826,7 @@ mod tests {
                 .any(|id| id.starts_with("SRC-") || *id == "GEN-1"),
             "{this_ids:?}"
         );
-        let other = columns(list, false, Some("p2"));
+        let other = columns(list, false, Some("p2"), is_busy);
         let other_ids: Vec<&str> = other
             .progress
             .iter()
@@ -811,10 +834,10 @@ mod tests {
             .filter_map(|v| v["id"].as_str())
             .collect();
         assert_eq!(other_ids.len(), 3);
-        let all_ids: Vec<&str> = columns(list, true, Some("p1"))
+        let all_ids: Vec<&str> = columns(list, true, Some("p1"), is_busy)
             .todo
             .iter()
-            .chain(&columns(list, true, Some("p1")).progress)
+            .chain(&columns(list, true, Some("p1"), is_busy).progress)
             .filter_map(|v| v["id"].as_str())
             .collect();
         assert!(all_ids.iter().any(|id| id.starts_with("SRC-")) && all_ids.contains(&"GEN-1"));
@@ -835,7 +858,7 @@ mod tests {
                 "updated": 1798900000.0 + i as f64, "done_at": 1798900000.0 + i as f64, "revision": "r", "error": null
             }));
         }
-        let c = columns(&list, true, None);
+        let c = columns(&list, true, None, is_busy);
         assert!(c.done.len() > DONE_PAGE);
         let limited = done_slice(&c.done, false);
         assert_eq!(limited.len(), DONE_PAGE);
