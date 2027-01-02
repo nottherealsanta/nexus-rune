@@ -53,9 +53,14 @@ fn web_focused() -> bool {
     visible && focused
 }
 
+/// Whether a session's events may notify: never for General sessions, nor on the phone or PWA (Core pushes there).
+fn notifies(s: &State, session: &str) -> bool {
+    !s.is_phone() && !pwa() && !s.model.is_general(session)
+}
+
 /// A session finished or needs input: notify unless it is the session on screen while in front.
 pub fn notify_session(s: &State, kind: Kind, session: &str) {
-    if s.is_phone() || pwa() || session.is_empty() { return; }
+    if session.is_empty() || !notifies(s, session) { return; }
     let viewed = s.model.selected() == Some(session);
     if viewed && focused() { return; }
     let title = session_title(s, session);
@@ -75,7 +80,7 @@ pub fn failure_body(error: &str) -> String {
 
 /// A session's turn failed: notify unless it is the session on screen while in front.
 pub fn notify_failed(s: &State, session: &str, error: &str) {
-    if s.is_phone() || pwa() || session.is_empty() { return; }
+    if session.is_empty() || !notifies(s, session) { return; }
     let viewed = s.model.selected() == Some(session);
     if viewed && focused() { return; }
     let title = session_title(s, session);
@@ -107,6 +112,7 @@ pub fn notify_automation(s: &State, data: &Value) {
     let title = data.get("title").and_then(Value::as_str).unwrap_or("Nexus");
     let message = data.get("message").and_then(Value::as_str).unwrap_or_default();
     let session = data.get("session_id").or_else(|| data.get("session")).and_then(Value::as_str).unwrap_or_default();
+    if !notifies(s, session) { return; }
     if !session.is_empty() && s.model.selected() == Some(session) && focused() { return; }
     let id = format!("automation-{}", crate::fmt::now() as i64);
     show(title, message, &id, session);
@@ -115,6 +121,17 @@ pub fn notify_automation(s: &State, data: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn general_sessions_do_not_notify() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = State::new(app.handle());
+        for (id, kind) in [("m", "manager"), ("c", "chat"), ("u", "user")] {
+            s.model.apply(&serde_json::json!({"type":"session.created", "data":{"id":id, "kind":kind, "revision":1}}));
+        }
+        assert!(!notifies(&s, "m") && !notifies(&s, "c"));
+        assert!(notifies(&s, "u") && notifies(&s, ""));
+    }
 
     #[test]
     fn failure_bodies_say_failed_with_the_reason() {

@@ -1275,7 +1275,7 @@ pub(crate) fn on_sync(s: &mut State, m: SyncMsg, tx: &mut Tx) {
                 }
                 let cue = crate::voice::event_cue(ty, owner.is_some(), root_finished, s.is_phone());
                 if let Some(cue) = cue {
-                    if s.voice.notification_sounds.unwrap_or(true) { crate::voice::play_cue(cue); }
+                    if crate::voice::event_sounds(s, owner.or_else(|| data["session"].as_str())) { crate::voice::play_cue(cue); }
                     match (ty, cue) {
                         ("permission.asked" | "question.asked", _) => if let Some(id) = owner { crate::os_notify::notify_session(s, crate::os_notify::Kind::Input, id); },
                         (_, crate::voice::Cue::Finished) => if let Some(id) = root.as_deref().filter(|id| !s.failed_notified.contains(*id)) {

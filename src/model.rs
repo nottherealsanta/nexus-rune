@@ -1260,6 +1260,12 @@ impl Model {
         self.sessions.get(id).is_some_and(|s| s.kind == "chat")
     }
 
+    /// Whether `id` or its root is listed under General; those sessions never notify or play a sound.
+    pub fn is_general(&self, id: &str) -> bool {
+        let root = self.root_of(id);
+        self.is_manager(root) || self.is_chat(root)
+    }
+
     /// The quiet second-line name of a General session row: the General agent's name from
     /// `general_agent` and the agents list, else Manager as before; WhatsApp chats keep WhatsApp.
     pub fn general_agent_name(&self, ses: &Session) -> String {

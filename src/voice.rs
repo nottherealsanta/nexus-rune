@@ -111,6 +111,11 @@ pub fn event_cue(ty: &str, has_session: bool, root_finished: bool, phone: bool) 
     } else if root_finished { Some(Cue::Finished) } else { None }
 }
 
+/// Whether an event about `session` may play its cue: sounds are on and it is not a General session.
+pub fn event_sounds(s: &crate::app::State, session: Option<&str>) -> bool {
+    s.voice.notification_sounds.unwrap_or(true) && !session.is_some_and(|id| s.model.is_general(id))
+}
+
 /// Track a `voice.progress` event (the speech model's download); other targets are ignored.
 pub fn apply_progress(s: &mut crate::app::State, data: &Value) {
     let target = data.get("target").and_then(Value::as_str)
@@ -1429,5 +1434,20 @@ mod tests {
         assert_eq!(event_cue("session.status", true, true, false), Some(Cue::Finished));
         assert_eq!(event_cue("session.status", true, false, false), None);
         assert_eq!(frequencies(Cue::Input), &[880.0, 1174.7]);
+    }
+
+    #[test]
+    fn general_sessions_play_no_notification_sound() {
+        let app = rune::App::new(rune::AppSpec::new("Test", (800.0, 600.0), || unreachable!(), |_, _| rune::el()));
+        let mut s = crate::app::State::new(app.handle());
+        for (id, kind, parent) in [("m", "manager", None), ("c", "chat", None), ("u", "user", None),
+            ("m-child", "user", Some("m")), ("u-child", "user", Some("u"))] {
+            s.model.apply(&json!({"type":"session.created", "data":{"id":id, "kind":kind, "parent_id":parent, "revision":1}}));
+        }
+        for id in ["m", "c", "m-child"] { assert!(!event_sounds(&s, Some(id)), "{id}"); }
+        for id in ["u", "u-child"] { assert!(event_sounds(&s, Some(id)), "{id}"); }
+        assert!(event_sounds(&s, None));
+        s.voice.notification_sounds = Some(false);
+        assert!(!event_sounds(&s, Some("u")));
     }
 }
