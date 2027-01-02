@@ -1409,7 +1409,7 @@ impl Model {
             && self.sessions.get(self.root_of(&s.id)).is_some_and(|r| matches!(r.kind.as_str(), "manager" | "chat")))
     }
 
-    /// The two-character rail mark per project, in rail order.
+    /// The rail mark per project, one letter or two where several start alike, in rail order.
     pub fn project_marks(&self) -> HashMap<String, String> {
         let ps = self.ordered_projects();
         let names: Vec<&str> = ps.iter().map(|p| p.name.as_str()).collect();

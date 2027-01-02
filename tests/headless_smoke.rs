@@ -7711,16 +7711,16 @@ fn rail_marks_show_two_characters_full_strength_when_running_and_corner_counters
             })
             .unwrap_or_else(|| panic!("count {text} in tile {id}")).clone()
     };
-    for (id, expected) in [("nexus", "NX"), ("wedready", "WD"), ("mydevices", "MD"), ("myfinances", "MF"), ("myhome", "MH"), ("santa.build", "SB")] {
+    for (id, expected) in [("nexus", "N"), ("wedready", "W"), ("mydevices", "MD"), ("myfinances", "MF"), ("myhome", "MH"), ("santa.build", "S")] {
         let t = tile(id);
         assert!((t[2] - 42.0).abs() < 0.5 && (t[3] - 46.0).abs() < 0.5, "{id}: tile size {t:?}");
         label(id, expected);
     }
-    assert!(label("nexus", "NX")["color"].as_str().unwrap().starts_with("#ffffff"), "running label is full strength: {:?}", label("nexus", "NX"));
-    assert!(label("wedready", "WD")["color"].as_str().unwrap().starts_with("#868c93"), "idle label is grey: {:?}", label("wedready", "WD"));
+    assert!(label("nexus", "N")["color"].as_str().unwrap().starts_with("#ffffff"), "running label is full strength: {:?}", label("nexus", "N"));
+    assert!(label("wedready", "W")["color"].as_str().unwrap().starts_with("#868c93"), "idle label is grey: {:?}", label("wedready", "W"));
     assert!(label("mydevices", "MD")["color"].as_str().unwrap().starts_with("#868c93"), "selected idle label stays grey: {:?}", label("mydevices", "MD"));
     assert_eq!(el_with_key(&r, "mydevices").unwrap()["fill"].as_str(), Some("#222222ff"), "the selected fill stays");
-    assert!(label("santa.build", "SB")["color"].as_str().unwrap().starts_with("#ffffff"), "another running project is full strength");
+    assert!(label("santa.build", "S")["color"].as_str().unwrap().starts_with("#ffffff"), "another running project is full strength");
 
     let corners = |id: &str| -> Vec<(char, String)> {
         ["2", "3", "4", "5"].into_iter().filter_map(|s| {
